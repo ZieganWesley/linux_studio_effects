@@ -5,6 +5,8 @@
 //! output of an RVM/BiRefNet model. Real ONNX inference can be swapped
 //! in by replacing `generate_mask()` without changing the public API.
 
+#[cfg(feature = "onnx")]
+use ort::session::Session;
 use studio_core::{BackendKind, DeviceAvailability, EffectBackend, RawFrame, StudioError};
 use tracing::info;
 
@@ -33,6 +35,9 @@ pub struct SegmentationBackend {
     pub backend_kind: BackendKind,
     /// Optional path to an ONNX model file.
     pub model_path: Option<String>,
+    /// Loaded ONNX session (feature-gated).
+    #[cfg(feature = "onnx")]
+    pub ort_session: Option<Session>,
 }
 
 impl SegmentationBackend {
@@ -46,6 +51,8 @@ impl SegmentationBackend {
             last_mask: None,
             backend_kind: BackendKind::Placeholder,
             model_path: None,
+            #[cfg(feature = "onnx")]
+            ort_session: None,
         }
     }
 
@@ -75,6 +82,37 @@ impl SegmentationBackend {
         mask
     }
 
+    #[cfg(feature = "onnx")]
+    pub fn try_ort_mask(&mut self, frame: &RawFrame) -> Option<Vec<f32>> {
+        use ndarray::Array4;
+        let session = self.ort_session.as_mut()?;
+        let w = frame.resolution.width as usize;
+        let h = frame.resolution.height as usize;
+        if w == 0 || h == 0 || frame.data.len() < w * h * 3 {
+            return None;
+        }
+        // Build NCHW-ish input [1,3,h,w] normalized to [0,1].
+        let mut data = vec![0.0f32; 3 * h * w];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 3;
+                data[y * w + x] = frame.data[i] as f32 / 255.0;
+                data[h * w + y * w + x] = frame.data[i + 1] as f32 / 255.0;
+                data[2 * h * w + y * w + x] = frame.data[i + 2] as f32 / 255.0;
+            }
+        }
+        let input = Array4::from_shape_vec((1, 3, h, w), data).ok()?;
+        let tensor = ort::value::TensorRef::from_array_view(input.view()).ok()?;
+        let outputs = session.run(ort::inputs![tensor]).ok()?;
+        let (_, out) = outputs.iter().next()?;
+        let (_, values) = out.try_extract_tensor::<f32>().ok()?;
+        // Expect at least h*w values; take first h*w.
+        if values.len() < w * h {
+            return None;
+        }
+        Some(values[..w * h].to_vec())
+    }
+
     pub fn last_mask(&self) -> Option<&[f32]> {
         self.last_mask.as_deref()
     }
@@ -100,13 +138,42 @@ impl SegmentationBackend {
         DeviceAvailability::cpu_only()
     }
 
+    #[cfg(feature = "onnx")]
+    pub fn has_ort_session(&self) -> bool {
+        self.ort_session.is_some()
+    }
+
     /// Initialize the inference runtime. Falls back to placeholder when ONNX
     /// model/runtime is unavailable.
     pub fn init_inference(&mut self) -> Result<BackendKind, StudioError> {
         match self.backend_kind {
             BackendKind::Placeholder => Ok(BackendKind::Placeholder),
             BackendKind::OnnxNpu | BackendKind::OnnxCpu => {
-                // Real ONNX loading would happen here; fall back gracefully.
+                #[cfg(feature = "onnx")]
+                {
+                    if let Some(path) = &self.model_path {
+                        match ort::init().build() {
+                            Ok(env) => match Session::builder(&env) {
+                                Ok(mut b) => match b.commit_from_file(path) {
+                                    Ok(sess) => {
+                                        self.ort_session = Some(sess);
+                                        return Ok(self.backend_kind);
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!("ONNX load failed: {}", e);
+                                    }
+                                },
+                                Err(e) => {
+                                    tracing::warn!("ONNX builder failed: {}", e);
+                                }
+                            },
+                            Err(e) => {
+                                tracing::warn!("ORT init failed: {}", e);
+                            }
+                        }
+                    }
+                }
+                // Fall back gracefully.
                 self.backend_kind = BackendKind::Placeholder;
                 Ok(BackendKind::Placeholder)
             }
@@ -142,6 +209,11 @@ impl EffectBackend for SegmentationBackend {
         if w == 0 || h == 0 || frame.data.len() < w * h * 3 {
             return Ok(());
         }
+        #[cfg(feature = "onnx")]
+        let mask = self
+            .try_ort_mask(frame)
+            .unwrap_or_else(|| self.generate_mask(frame));
+        #[cfg(not(feature = "onnx"))]
         let mask = self.generate_mask(frame);
         self.last_mask = Some(mask.clone());
 

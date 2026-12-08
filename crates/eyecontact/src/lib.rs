@@ -21,12 +21,17 @@ pub struct EyeRegion {
     pub bottom: f32,
 }
 
+#[cfg(feature = "onnx")]
+use ort::session::Session;
+
 pub struct EyeContactBackend {
     mode: EyeContactMode,
     enabled: bool,
     level: f32,
     pub backend_kind: BackendKind,
     pub model_path: Option<String>,
+    #[cfg(feature = "onnx")]
+    pub ort_session: Option<Session>,
     /// Last detected eye regions (left, right).
     last_left_eye: Option<EyeRegion>,
     last_right_eye: Option<EyeRegion>,
@@ -41,6 +46,8 @@ impl EyeContactBackend {
             level: 0.5,
             backend_kind: BackendKind::Placeholder,
             model_path: None,
+            #[cfg(feature = "onnx")]
+            ort_session: None,
             last_left_eye: None,
             last_right_eye: None,
         }
@@ -103,11 +110,29 @@ impl EyeContactBackend {
     pub fn device_availability(&self) -> DeviceAvailability {
         DeviceAvailability::cpu_only()
     }
+    #[cfg(feature = "onnx")]
+    pub fn has_ort_session(&self) -> bool {
+        self.ort_session.is_some()
+    }
+
     pub fn init_inference(&mut self) -> Result<BackendKind, StudioError> {
         if matches!(
             self.backend_kind,
             BackendKind::OnnxNpu | BackendKind::OnnxCpu
         ) {
+            #[cfg(feature = "onnx")]
+            {
+                if let Some(path) = &self.model_path {
+                    if let Ok(env) = ort::init().build() {
+                        if let Ok(mut b) = Session::builder(&env) {
+                            if let Ok(sess) = b.commit_from_file(path) {
+                                self.ort_session = Some(sess);
+                                return Ok(self.backend_kind);
+                            }
+                        }
+                    }
+                }
+            }
             self.backend_kind = BackendKind::Placeholder;
         }
         Ok(self.backend_kind)
