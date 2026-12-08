@@ -1,6 +1,8 @@
 //! Eye contact correction: redirect gaze to appear looking at camera.
 
-use studio_core::{EffectBackend, EyeContactMode, RawFrame, StudioError};
+use studio_core::{
+    BackendKind, DeviceAvailability, EffectBackend, EyeContactMode, RawFrame, StudioError,
+};
 use tracing::info;
 
 /// A detected facial landmark point.
@@ -23,6 +25,8 @@ pub struct EyeContactBackend {
     mode: EyeContactMode,
     enabled: bool,
     level: f32,
+    pub backend_kind: BackendKind,
+    pub model_path: Option<String>,
     /// Last detected eye regions (left, right).
     last_left_eye: Option<EyeRegion>,
     last_right_eye: Option<EyeRegion>,
@@ -35,6 +39,8 @@ impl EyeContactBackend {
             mode,
             enabled,
             level: 0.5,
+            backend_kind: BackendKind::Placeholder,
+            model_path: None,
             last_left_eye: None,
             last_right_eye: None,
         }
@@ -83,6 +89,28 @@ impl EyeContactBackend {
 
     pub fn last_right_eye(&self) -> Option<EyeRegion> {
         self.last_right_eye
+    }
+
+    pub fn backend_kind(&self) -> BackendKind {
+        self.backend_kind
+    }
+    pub fn set_backend_kind(&mut self, k: BackendKind) {
+        self.backend_kind = k;
+    }
+    pub fn set_model_path(&mut self, p: Option<String>) {
+        self.model_path = p;
+    }
+    pub fn device_availability(&self) -> DeviceAvailability {
+        DeviceAvailability::cpu_only()
+    }
+    pub fn init_inference(&mut self) -> Result<BackendKind, StudioError> {
+        if matches!(
+            self.backend_kind,
+            BackendKind::OnnxNpu | BackendKind::OnnxCpu
+        ) {
+            self.backend_kind = BackendKind::Placeholder;
+        }
+        Ok(self.backend_kind)
     }
 
     /// Warp strength multiplier per mode.

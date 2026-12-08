@@ -196,6 +196,40 @@ fn default_echo_cancel_delay() -> usize {
     64
 }
 
+fn default_model_dir() -> String {
+    String::new()
+}
+
+/// Which inference runtime a backend should use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BackendKind {
+    #[default]
+    /// Deterministic placeholder (no model required).
+    Placeholder,
+    /// ONNX Runtime on NPU.
+    OnnxNpu,
+    /// ONNX Runtime on CPU (fallback).
+    OnnxCpu,
+}
+
+/// Reported device availability for NPU inference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DeviceAvailability {
+    pub npu: bool,
+    pub igpu: bool,
+    pub cpu: bool,
+}
+
+impl DeviceAvailability {
+    pub fn cpu_only() -> Self {
+        Self {
+            npu: false,
+            igpu: false,
+            cpu: true,
+        }
+    }
+}
+
 /// Full application configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppConfig {
@@ -209,6 +243,8 @@ pub struct AppConfig {
     pub captions: CaptionConfig,
     pub ocr: OcrConfig,
     pub audio_denoise: AudioDenoiseConfig,
+    #[serde(default = "default_model_dir")]
+    pub model_dir: String,
     pub virtual_camera_name: String,
     pub virtual_mic_name: String,
 }

@@ -165,3 +165,11 @@ fn test_ocr_effect_backend_name() {
     let b = OcrBackend::default();
     assert_eq!(b.name(), "ocr");
 }
+
+#[test]
+fn test_ocr_backend_kind_fallback() {
+    use studio_core::BackendKind;
+    let mut b = studio_ocr::OcrBackend::default();
+    b.set_backend_kind(BackendKind::OnnxNpu);
+    assert_eq!(b.init_inference().unwrap(), BackendKind::Placeholder);
+}

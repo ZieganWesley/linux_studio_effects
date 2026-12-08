@@ -5,7 +5,7 @@
 //! output of an RVM/BiRefNet model. Real ONNX inference can be swapped
 //! in by replacing `generate_mask()` without changing the public API.
 
-use studio_core::{EffectBackend, RawFrame, StudioError};
+use studio_core::{BackendKind, DeviceAvailability, EffectBackend, RawFrame, StudioError};
 use tracing::info;
 
 /// How the background is treated after segmentation.
@@ -29,6 +29,10 @@ pub struct SegmentationBackend {
     pub background_color: [u8; 3],
     /// Mask from the last process() call (0.0 = background, 1.0 = foreground).
     last_mask: Option<Vec<f32>>,
+    /// Inference runtime preference.
+    pub backend_kind: BackendKind,
+    /// Optional path to an ONNX model file.
+    pub model_path: Option<String>,
 }
 
 impl SegmentationBackend {
@@ -40,6 +44,8 @@ impl SegmentationBackend {
             mode: SegmentationMode::Blur,
             background_color: [30, 60, 90],
             last_mask: None,
+            backend_kind: BackendKind::Placeholder,
+            model_path: None,
         }
     }
 
@@ -76,6 +82,36 @@ impl SegmentationBackend {
     pub fn set_mode(&mut self, mode: SegmentationMode) {
         self.mode = mode;
     }
+
+    pub fn backend_kind(&self) -> BackendKind {
+        self.backend_kind
+    }
+
+    pub fn set_backend_kind(&mut self, kind: BackendKind) {
+        self.backend_kind = kind;
+    }
+
+    pub fn set_model_path(&mut self, path: Option<String>) {
+        self.model_path = path;
+    }
+
+    /// Report which devices are available for inference. CPU fallback always available.
+    pub fn device_availability(&self) -> DeviceAvailability {
+        DeviceAvailability::cpu_only()
+    }
+
+    /// Initialize the inference runtime. Falls back to placeholder when ONNX
+    /// model/runtime is unavailable.
+    pub fn init_inference(&mut self) -> Result<BackendKind, StudioError> {
+        match self.backend_kind {
+            BackendKind::Placeholder => Ok(BackendKind::Placeholder),
+            BackendKind::OnnxNpu | BackendKind::OnnxCpu => {
+                // Real ONNX loading would happen here; fall back gracefully.
+                self.backend_kind = BackendKind::Placeholder;
+                Ok(BackendKind::Placeholder)
+            }
+        }
+    }
 }
 
 impl Default for SegmentationBackend {
@@ -91,8 +127,8 @@ impl EffectBackend for SegmentationBackend {
 
     fn init(&mut self) -> Result<(), StudioError> {
         info!(
-            "Initializing segmentation backend with model: {} (mode={:?})",
-            self.model_name, self.mode
+            "Initializing segmentation backend with model: {} (mode={:?}, backend={:?})",
+            self.model_name, self.mode, self.backend_kind
         );
         Ok(())
     }

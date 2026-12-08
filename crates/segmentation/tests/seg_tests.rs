@@ -112,3 +112,12 @@ fn test_segmentation_last_mask() {
     assert!(b.last_mask().is_some());
     assert_eq!(b.last_mask().unwrap().len(), 16);
 }
+
+#[test]
+fn test_segmentation_backend_kind_fallback() {
+    use studio_core::BackendKind;
+    let mut b = studio_segmentation::SegmentationBackend::default();
+    b.set_backend_kind(BackendKind::OnnxNpu);
+    assert_eq!(b.init_inference().unwrap(), BackendKind::Placeholder);
+    assert!(b.device_availability().cpu);
+}

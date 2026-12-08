@@ -128,3 +128,11 @@ fn test_effect_backend_name() {
     let b = CaptionsBackend::default();
     assert_eq!(b.name(), "captions");
 }
+
+#[test]
+fn test_captions_backend_kind_fallback() {
+    use studio_core::BackendKind;
+    let mut b = studio_captions::CaptionsBackend::default();
+    b.set_backend_kind(BackendKind::OnnxNpu);
+    assert_eq!(b.init_inference().unwrap(), BackendKind::Placeholder);
+}

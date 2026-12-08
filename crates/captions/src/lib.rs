@@ -1,6 +1,9 @@
 //! Auto captions: live STT overlay for video calls.
 
-use studio_core::{CaptionConfig, CaptionPosition, EffectBackend, RawFrame, StudioError};
+use studio_core::{
+    BackendKind, CaptionConfig, CaptionPosition, DeviceAvailability, EffectBackend, RawFrame,
+    StudioError,
+};
 use tracing::info;
 
 /// A single caption segment with timing.
@@ -14,6 +17,8 @@ pub struct CaptionSegment {
 pub struct CaptionsBackend {
     config: CaptionConfig,
     pub enabled: bool,
+    pub backend_kind: BackendKind,
+    pub model_path: Option<String>,
     segments: Vec<CaptionSegment>,
     current_text: String,
     next_id: u64,
@@ -25,6 +30,8 @@ impl CaptionsBackend {
         Self {
             config,
             enabled,
+            backend_kind: BackendKind::Placeholder,
+            model_path: None,
             segments: Vec::new(),
             current_text: String::new(),
             next_id: 0,
@@ -65,6 +72,28 @@ impl CaptionsBackend {
     pub fn clear(&mut self) {
         self.segments.clear();
         self.current_text.clear();
+    }
+
+    pub fn backend_kind(&self) -> BackendKind {
+        self.backend_kind
+    }
+    pub fn set_backend_kind(&mut self, k: BackendKind) {
+        self.backend_kind = k;
+    }
+    pub fn set_model_path(&mut self, p: Option<String>) {
+        self.model_path = p;
+    }
+    pub fn device_availability(&self) -> DeviceAvailability {
+        DeviceAvailability::cpu_only()
+    }
+    pub fn init_inference(&mut self) -> Result<BackendKind, StudioError> {
+        if matches!(
+            self.backend_kind,
+            BackendKind::OnnxNpu | BackendKind::OnnxCpu
+        ) {
+            self.backend_kind = BackendKind::Placeholder;
+        }
+        Ok(self.backend_kind)
     }
 
     /// Render overlay text for the current caption at the configured position.

@@ -1,6 +1,8 @@
 //! OCR: hotkey → region select → text extraction → clipboard.
 
-use studio_core::{EffectBackend, OcrConfig, RawFrame, StudioError};
+use studio_core::{
+    BackendKind, DeviceAvailability, EffectBackend, OcrConfig, RawFrame, StudioError,
+};
 use tracing::info;
 
 /// A selected screen region (x, y, width, height).
@@ -21,6 +23,8 @@ impl OcrRegion {
 pub struct OcrBackend {
     config: OcrConfig,
     pub enabled: bool,
+    pub backend_kind: BackendKind,
+    pub model_path: Option<String>,
     /// In-memory clipboard (system clipboard swap-in point).
     clipboard: String,
     last_region: Option<OcrRegion>,
@@ -34,6 +38,8 @@ impl OcrBackend {
         Self {
             config,
             enabled,
+            backend_kind: BackendKind::Placeholder,
+            model_path: None,
             clipboard: String::new(),
             last_region: None,
             last_text: String::new(),
@@ -49,6 +55,28 @@ impl OcrBackend {
 
     pub fn hotkey_registered(&self) -> bool {
         self.hotkey_registered
+    }
+
+    pub fn backend_kind(&self) -> BackendKind {
+        self.backend_kind
+    }
+    pub fn set_backend_kind(&mut self, k: BackendKind) {
+        self.backend_kind = k;
+    }
+    pub fn set_model_path(&mut self, p: Option<String>) {
+        self.model_path = p;
+    }
+    pub fn device_availability(&self) -> DeviceAvailability {
+        DeviceAvailability::cpu_only()
+    }
+    pub fn init_inference(&mut self) -> Result<BackendKind, StudioError> {
+        if matches!(
+            self.backend_kind,
+            BackendKind::OnnxNpu | BackendKind::OnnxCpu
+        ) {
+            self.backend_kind = BackendKind::Placeholder;
+        }
+        Ok(self.backend_kind)
     }
 
     /// Extract text from a frame region (deterministic placeholder for
