@@ -2,7 +2,9 @@ use eframe::egui;
 use studio_audio::AudioDenoiseBackend;
 use studio_captions::CaptionsBackend;
 use studio_capture::{create_capture, PipelineRunner, V4l2LoopbackOutput};
-use studio_core::{AppConfig, DevicePreference, EyeContactMode, Pipeline, PipelineStage};
+use studio_core::{
+    AppConfig, DevicePreference, EyeContactMode, Pipeline, PipelineStage, Resolution,
+};
 use studio_eyecontact::EyeContactBackend;
 use studio_framing::FramingBackend;
 use studio_ocr::OcrBackend;
@@ -57,15 +59,42 @@ fn hardware_summary() -> String {
     format!("CPU: {} ({} cores), RAM: {} MB", cpu, cores, mem_kb / 1024)
 }
 
+#[derive(Debug, Clone)]
+struct BenchmarkReport {
+    cycles: usize,
+    width: u32,
+    height: u32,
+    avg_latency_ms: f64,
+    avg_capture_ms: f64,
+    avg_process_ms: f64,
+    avg_output_ms: f64,
+    avg_audio_ms: f64,
+    throughput_fps: f64,
+    peak_rss_kb: u64,
+    frames_written: u64,
+    budget_ms: f64,
+    verdict: &'static str,
+}
+
+impl BenchmarkReport {
+    fn verdict_for(avg_ms: f64, budget_ms: f64) -> &'static str {
+        if avg_ms <= budget_ms {
+            "PASS"
+        } else {
+            "FAIL"
+        }
+    }
+}
+
 fn run_benchmark() {
+    let report = run_benchmark_with(50, Resolution::new(320, 240));
+    print_benchmark_report(&report);
+}
+
+fn run_benchmark_with(cycles: usize, resolution: Resolution) -> BenchmarkReport {
     use std::time::Instant;
     use studio_capture::{MockCapture, MockOutput};
-    use studio_core::{
-        AudioBackend, CaptureBackend, OutputBackend, Pipeline, PipelineStage, Resolution,
-    };
-
-    let cycles: usize = 50;
-    let resolution = Resolution::new(320, 240);
+    use studio_core::{AudioBackend, CaptureBackend, OutputBackend, Pipeline, PipelineStage};
 
     println!("=== Studio Effects Benchmark ===");
     println!("Hardware: {}", hardware_summary());
@@ -109,8 +138,6 @@ fn run_benchmark() {
 
     let mut total_ms = 0u128;
     let mut peak_rss = 0u64;
-    let start_cpu = read_cpu_ticks();
-    let wall_start = Instant::now();
 
     let mut total_cap = 0u128;
     let mut total_proc = 0u128;
@@ -162,8 +189,6 @@ fn run_benchmark() {
         );
     }
 
-    let wall = wall_start.elapsed();
-    let end_cpu = read_cpu_ticks();
     let avg_ms = (total_ms as f64 / cycles as f64) / 1000.0;
     let fps = if avg_ms > 0.0 { 1000.0 / avg_ms } else { 0.0 };
     let avg_cap = (total_cap as f64 / cycles as f64) / 1000.0;
@@ -171,26 +196,55 @@ fn run_benchmark() {
     let avg_out = (total_out as f64 / cycles as f64) / 1000.0;
     let avg_audio = (total_audio as f64 / cycles as f64) / 1000.0;
     let budget_ms = 33.0;
-    let pass = avg_ms <= budget_ms;
+    BenchmarkReport {
+        cycles,
+        width: resolution.width,
+        height: resolution.height,
+        avg_latency_ms: avg_ms,
+        avg_capture_ms: avg_cap,
+        avg_process_ms: avg_proc,
+        avg_output_ms: avg_out,
+        avg_audio_ms: avg_audio,
+        throughput_fps: fps,
+        peak_rss_kb: peak_rss,
+        frames_written: output.frames_written,
+        budget_ms,
+        verdict: BenchmarkReport::verdict_for(avg_ms, budget_ms),
+    }
+}
+
+fn print_benchmark_report(report: &BenchmarkReport) {
     println!();
     println!("=== Summary ===");
-    println!("Status: OK (all {} cycles completed)", cycles);
+    println!("Status: OK (all {} cycles completed)", report.cycles);
     println!("Backend: Rust/CPU (NPU unavailable in this build)");
-    println!("Total wall time: {:.3} s", wall.as_secs_f64());
     println!(
         "Avg latency: {:.3} ms/frame (budget {:.1} ms) -> {}",
-        avg_ms,
-        budget_ms,
-        if pass { "PASS" } else { "FAIL" }
+        report.avg_latency_ms, report.budget_ms, report.verdict
     );
-    println!("Throughput: {:.1} fps", fps);
+    println!("Throughput: {:.1} fps", report.throughput_fps);
     println!(
         "Per-stage avg: capture {:.3} ms | process {:.3} ms | output {:.3} ms | audio {:.3} ms",
-        avg_cap, avg_proc, avg_out, avg_audio
+        report.avg_capture_ms, report.avg_process_ms, report.avg_output_ms, report.avg_audio_ms
     );
-    println!("CPU ticks consumed: {}", end_cpu.saturating_sub(start_cpu));
-    println!("Peak RSS: {} KB", peak_rss);
-    println!("Frames written: {}", output.frames_written);
+    println!("Peak RSS: {} KB", report.peak_rss_kb);
+    println!("Frames written: {}", report.frames_written);
+    println!(
+        "BENCH_JSON: {{\"cycles\":{},\"resolution\":\"{}x{}\",\"avg_latency_ms\":{:.3},\"avg_capture_ms\":{:.3},\"avg_process_ms\":{:.3},\"avg_output_ms\":{:.3},\"avg_audio_ms\":{:.3},\"throughput_fps\":{:.1},\"peak_rss_kb\":{},\"frames_written\":{},\"budget_ms\":{:.1},\"verdict\":\"{}\"}}",
+        report.cycles,
+        report.width,
+        report.height,
+        report.avg_latency_ms,
+        report.avg_capture_ms,
+        report.avg_process_ms,
+        report.avg_output_ms,
+        report.avg_audio_ms,
+        report.throughput_fps,
+        report.peak_rss_kb,
+        report.frames_written,
+        report.budget_ms,
+        report.verdict
+    );
 }
 
 fn main() -> eframe::Result<()> {
@@ -579,5 +633,32 @@ impl eframe::App for StudioApp {
         if self.running {
             ctx.request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn benchmark_verdict_threshold_logic() {
+        assert_eq!(BenchmarkReport::verdict_for(0.0, 33.0), "PASS");
+        assert_eq!(BenchmarkReport::verdict_for(33.0, 33.0), "PASS");
+        assert_eq!(BenchmarkReport::verdict_for(33.001, 33.0), "FAIL");
+    }
+
+    #[test]
+    fn benchmark_runs_profiling_path() {
+        let report = run_benchmark_with(2, Resolution::new(8, 8));
+        assert_eq!(report.cycles, 2);
+        assert_eq!(report.frames_written, 2);
+        assert!(report.avg_latency_ms >= 0.0);
+        assert!(report.avg_capture_ms >= 0.0);
+        assert!(report.avg_process_ms >= 0.0);
+        assert!(report.avg_output_ms >= 0.0);
+        assert_eq!(
+            report.verdict,
+            BenchmarkReport::verdict_for(report.avg_latency_ms, report.budget_ms)
+        );
     }
 }
