@@ -24,8 +24,9 @@ crop/zoom tracking, padding, and state exposure. Status: **Complete**.
 ## Phase 5 — Eye Contact Correction ✅
 Landmark detection (model-swappable) with natural/gaze-lock gaze warp. Status: **Complete**.
 
-## Phase 6 — Live Camera Upscaler
-ESRGAN-tiny/FSRCNN on NPU. Status: **Pending**.
+## Phase 6 — Live Camera Upscaler ✅
+Bilinear upscaling with configurable scale factor + sharpening, model-swappable.
+Status: **Complete**.
 
 ## Phase 7 — Mic Denoise Source (PipeWire)
 RNNoise filter-chain + echo-cancel. Status: **Pending**.

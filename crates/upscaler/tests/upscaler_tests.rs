@@ -65,3 +65,92 @@ fn test_upscaler_custom_config() {
     assert!(!b.is_enabled());
     assert_eq!(b.config().scale_factor, 4);
 }
+
+#[test]
+fn test_upscale_doubles_resolution() {
+    let mut b = UpscalerBackend::default();
+    let mut data = vec![0u8; 4 * 4 * 3];
+    for (i, slot) in data.iter_mut().enumerate() {
+        *slot = (i % 251) as u8;
+    }
+    let frame = RawFrame {
+        data,
+        resolution: Resolution::new(4, 4),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 5,
+    };
+    let out = b.upscale(&frame);
+    assert_eq!(out.resolution, Resolution::new(8, 8));
+    assert_eq!(out.data.len(), 8 * 8 * 3);
+    assert_eq!(b.last_input(), Some((4, 4)));
+    assert_eq!(b.last_output(), Some((8, 8)));
+    assert_eq!(out.timestamp_ms, 5);
+}
+
+#[test]
+fn test_upscale_scale_factor_4() {
+    let cfg = UpscalerConfig {
+        enabled: true,
+        scale_factor: 4,
+        model: UpscalerModel::Fsrcnn,
+    };
+    let mut b = UpscalerBackend::new(cfg);
+    let frame = RawFrame {
+        data: vec![100u8; 2 * 3 * 3],
+        resolution: Resolution::new(2, 3),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let out = b.upscale(&frame);
+    assert_eq!(out.resolution, Resolution::new(8, 12));
+}
+
+#[test]
+fn test_upscale_preserves_corners() {
+    // Top-left pixel of source should map to top-left of output.
+    let mut b = UpscalerBackend::default();
+    b.set_level(0.0); // no sharpening
+    let mut data = vec![0u8; 2 * 2 * 3];
+    data[0] = 200; // (0,0) R
+    let frame = RawFrame {
+        data,
+        resolution: Resolution::new(2, 2),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let out = b.upscale(&frame);
+    assert_eq!(out.data[0], 200);
+}
+
+#[test]
+fn test_upscale_empty_frame() {
+    let mut b = UpscalerBackend::default();
+    let frame = RawFrame {
+        data: vec![],
+        resolution: Resolution::new(0, 0),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let out = b.upscale(&frame);
+    assert_eq!(out.resolution, Resolution::new(0, 0));
+}
+
+#[test]
+fn test_upscale_scale_1_identity() {
+    let cfg = UpscalerConfig {
+        enabled: true,
+        scale_factor: 1,
+        model: UpscalerModel::EsrganTiny,
+    };
+    let mut b = UpscalerBackend::new(cfg);
+    b.set_level(0.0);
+    let data = vec![10u8, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
+    let frame = RawFrame {
+        data: data.clone(),
+        resolution: Resolution::new(2, 2),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let out = b.upscale(&frame);
+    assert_eq!(out.data, data);
+}
