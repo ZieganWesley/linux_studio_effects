@@ -1,12 +1,34 @@
-//! Segmentation backend: foreground/background mask for portrait blur.
+//! Segmentation backend: foreground/background mask for portrait blur
+//! and background replacement.
+//!
+//! The mask is produced by a deterministic placeholder that mimics the
+//! output of an RVM/BiRefNet model. Real ONNX inference can be swapped
+//! in by replacing `generate_mask()` without changing the public API.
 
 use studio_core::{EffectBackend, RawFrame, StudioError};
 use tracing::info;
+
+/// How the background is treated after segmentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SegmentationMode {
+    #[default]
+    /// Blur the background (portrait blur).
+    Blur,
+    /// Replace the background with a solid color.
+    Replace,
+    /// Disable background processing.
+    Off,
+}
 
 pub struct SegmentationBackend {
     pub enabled: bool,
     level: f32,
     model_name: String,
+    pub mode: SegmentationMode,
+    /// Solid color used when mode == Replace.
+    pub background_color: [u8; 3],
+    /// Mask from the last process() call (0.0 = background, 1.0 = foreground).
+    last_mask: Option<Vec<f32>>,
 }
 
 impl SegmentationBackend {
@@ -15,7 +37,44 @@ impl SegmentationBackend {
             enabled: true,
             level: 1.0,
             model_name: model_name.to_string(),
+            mode: SegmentationMode::Blur,
+            background_color: [30, 60, 90],
+            last_mask: None,
         }
+    }
+
+    /// Generate a foreground mask (0.0 background .. 1.0 foreground).
+    /// Structured so a real model can replace this body.
+    pub fn generate_mask(&self, frame: &RawFrame) -> Vec<f32> {
+        let w = frame.resolution.width as usize;
+        let h = frame.resolution.height as usize;
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let cx = w as f32 / 2.0;
+        let cy = h as f32 / 2.0;
+        let rx = w as f32 * 0.32;
+        let ry = h as f32 * 0.38;
+        let mut mask = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let dx = (x as f32 - cx) / rx;
+                let dy = (y as f32 - cy) / ry;
+                let d = dx * dx + dy * dy;
+                // Soft edge via sigmoid-like falloff.
+                let v = 1.0 / (1.0 + (d - 1.0) * 4.0).exp();
+                mask[y * w + x] = v.clamp(0.0, 1.0);
+            }
+        }
+        mask
+    }
+
+    pub fn last_mask(&self) -> Option<&[f32]> {
+        self.last_mask.as_deref()
+    }
+
+    pub fn set_mode(&mut self, mode: SegmentationMode) {
+        self.mode = mode;
     }
 }
 
@@ -32,59 +91,85 @@ impl EffectBackend for SegmentationBackend {
 
     fn init(&mut self) -> Result<(), StudioError> {
         info!(
-            "Initializing segmentation backend with model: {}",
-            self.model_name
+            "Initializing segmentation backend with model: {} (mode={:?})",
+            self.model_name, self.mode
         );
         Ok(())
     }
 
     fn process(&mut self, frame: &mut RawFrame) -> Result<(), StudioError> {
-        if !self.enabled || self.level <= 0.0 {
+        if !self.enabled || self.level <= 0.0 || self.mode == SegmentationMode::Off {
             return Ok(());
         }
-        // Deterministic placeholder: treat a central ellipse as foreground,
-        // apply a box blur to background pixels scaled by level.
         let w = frame.resolution.width as usize;
         let h = frame.resolution.height as usize;
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || frame.data.len() < w * h * 3 {
             return Ok(());
         }
-        let cx = w as f32 / 2.0;
-        let cy = h as f32 / 2.0;
-        let rx = w as f32 * 0.3;
-        let ry = h as f32 * 0.35;
-        let radius = (self.level * 4.0).max(1.0) as usize;
+        let mask = self.generate_mask(frame);
+        self.last_mask = Some(mask.clone());
+
         let original = frame.data.clone();
+        let radius = (self.level * 5.0).max(1.0) as usize;
+        let bg = self.background_color;
+
         for y in 0..h {
             for x in 0..w {
-                let dx = (x as f32 - cx) / rx;
-                let dy = (y as f32 - cy) / ry;
-                if dx * dx + dy * dy <= 1.0 {
+                let m = mask[y * w + x];
+                if m > 0.85 {
                     continue; // foreground: keep sharp
                 }
-                // background: box blur
-                let mut r = 0u32;
-                let mut g = 0u32;
-                let mut b = 0u32;
-                let mut count = 0u32;
-                for dy in 0..=(radius * 2) {
-                    for dx in 0..=(radius * 2) {
-                        let nx = x as isize + dx as isize - radius as isize;
-                        let ny = y as isize + dy as isize - radius as isize;
-                        if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
-                            let idx = (ny as usize * w + nx as usize) * 3;
-                            r += original[idx] as u32;
-                            g += original[idx + 1] as u32;
-                            b += original[idx + 2] as u32;
-                            count += 1;
+                let idx = (y * w + x) * 3;
+                match self.mode {
+                    SegmentationMode::Blur => {
+                        // Box blur background, strength scaled by (1-m) and level.
+                        let mut r = 0u32;
+                        let mut g = 0u32;
+                        let mut b = 0u32;
+                        let mut count = 0u32;
+                        for dy in 0..=(radius * 2) {
+                            for dx in 0..=(radius * 2) {
+                                let nx = x as isize + dx as isize - radius as isize;
+                                let ny = y as isize + dy as isize - radius as isize;
+                                if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                                    let i = (ny as usize * w + nx as usize) * 3;
+                                    r += original[i] as u32;
+                                    g += original[i + 1] as u32;
+                                    b += original[i + 2] as u32;
+                                    count += 1;
+                                }
+                            }
+                        }
+                        if count > 0 {
+                            let nr = r.checked_div(count).unwrap_or(0) as u8;
+                            let ng = g.checked_div(count).unwrap_or(0) as u8;
+                            let nb = b.checked_div(count).unwrap_or(0) as u8;
+                            // Blend by mask so edges are soft.
+                            let blend = (1.0 - m) * self.level;
+                            frame.data[idx] =
+                                (original[idx] as f32 * (1.0 - blend) + nr as f32 * blend)
+                                    .clamp(0.0, 255.0) as u8;
+                            frame.data[idx + 1] =
+                                (original[idx + 1] as f32 * (1.0 - blend) + ng as f32 * blend)
+                                    .clamp(0.0, 255.0) as u8;
+                            frame.data[idx + 2] =
+                                (original[idx + 2] as f32 * (1.0 - blend) + nb as f32 * blend)
+                                    .clamp(0.0, 255.0) as u8;
                         }
                     }
-                }
-                if count > 0 {
-                    let idx = (y * w + x) * 3;
-                    frame.data[idx] = r.checked_div(count).unwrap_or(0) as u8;
-                    frame.data[idx + 1] = g.checked_div(count).unwrap_or(0) as u8;
-                    frame.data[idx + 2] = b.checked_div(count).unwrap_or(0) as u8;
+                    SegmentationMode::Replace => {
+                        let blend = (1.0 - m) * self.level;
+                        frame.data[idx] = (original[idx] as f32 * (1.0 - blend)
+                            + bg[0] as f32 * blend)
+                            .clamp(0.0, 255.0) as u8;
+                        frame.data[idx + 1] = (original[idx + 1] as f32 * (1.0 - blend)
+                            + bg[1] as f32 * blend)
+                            .clamp(0.0, 255.0) as u8;
+                        frame.data[idx + 2] = (original[idx + 2] as f32 * (1.0 - blend)
+                            + bg[2] as f32 * blend)
+                            .clamp(0.0, 255.0) as u8;
+                    }
+                    SegmentationMode::Off => {}
                 }
             }
         }

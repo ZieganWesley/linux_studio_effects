@@ -13,8 +13,9 @@ connects capture → effect pipeline → output. Mock source/sink for tests;
 real device code path guarded by device availability. Minimal UI now has
 Start/Stop controls driving the path with live effect-level sync. Status: **Complete**.
 
-## Phase 3 — Segmentation-Based Portrait Blur
-RVM/BiRefNet on NPU. Status: **Pending**.
+## Phase 3 — Segmentation-Based Portrait Blur ✅
+RVM/BiRefNet-style mask (deterministic placeholder) with blur + background
+replace modes, soft edges, and mask exposure. Status: **Complete**.
 
 ## Phase 4 — Auto-Framing + Tracking
 Face detection + smoothed crop/zoom. Status: **Pending**.

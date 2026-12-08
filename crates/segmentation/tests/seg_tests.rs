@@ -1,5 +1,5 @@
 use studio_core::{EffectBackend, RawFrame, Resolution};
-use studio_segmentation::SegmentationBackend;
+use studio_segmentation::{SegmentationBackend, SegmentationMode};
 
 #[test]
 fn test_segmentation_name() {
@@ -19,7 +19,6 @@ fn test_segmentation_toggle() {
 fn test_segmentation_level_clamp() {
     let mut b = SegmentationBackend::default();
     b.set_level(1.5);
-    // Level is stored internally; process should not panic
     let mut frame = RawFrame {
         data: vec![0u8; 4 * 4 * 3],
         resolution: Resolution::new(4, 4),
@@ -33,4 +32,83 @@ fn test_segmentation_level_clamp() {
 fn test_segmentation_init() {
     let mut b = SegmentationBackend::default();
     assert!(b.init().is_ok());
+}
+
+#[test]
+fn test_segmentation_mask_shape() {
+    let b = SegmentationBackend::default();
+    let frame = RawFrame {
+        data: vec![0u8; 8 * 6 * 3],
+        resolution: Resolution::new(8, 6),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let mask = b.generate_mask(&frame);
+    assert_eq!(mask.len(), 8 * 6);
+    // center should be foreground-ish
+    assert!(mask[3 * 8 + 4] > 0.5);
+    // corner should be background-ish
+    assert!(mask[0] < 0.5);
+}
+
+#[test]
+fn test_segmentation_replace_mode() {
+    let mut b = SegmentationBackend::default();
+    b.set_mode(SegmentationMode::Replace);
+    b.background_color = [10, 20, 30];
+    b.set_level(1.0);
+    let mut frame = RawFrame {
+        data: vec![200u8; 8 * 8 * 3],
+        resolution: Resolution::new(8, 8),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let before = frame.data.clone();
+    b.process(&mut frame).unwrap();
+    // some pixel changed (background replaced)
+    assert_ne!(frame.data, before);
+}
+
+#[test]
+fn test_segmentation_off_mode_noop() {
+    let mut b = SegmentationBackend::default();
+    b.set_mode(SegmentationMode::Off);
+    let mut frame = RawFrame {
+        data: vec![123u8; 4 * 4 * 3],
+        resolution: Resolution::new(4, 4),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let before = frame.data.clone();
+    b.process(&mut frame).unwrap();
+    assert_eq!(frame.data, before);
+}
+
+#[test]
+fn test_segmentation_disabled_noop() {
+    let mut b = SegmentationBackend::default();
+    b.set_enabled(false);
+    let mut frame = RawFrame {
+        data: vec![123u8; 4 * 4 * 3],
+        resolution: Resolution::new(4, 4),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let before = frame.data.clone();
+    b.process(&mut frame).unwrap();
+    assert_eq!(frame.data, before);
+}
+
+#[test]
+fn test_segmentation_last_mask() {
+    let mut b = SegmentationBackend::default();
+    let mut frame = RawFrame {
+        data: vec![0u8; 4 * 4 * 3],
+        resolution: Resolution::new(4, 4),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    b.process(&mut frame).unwrap();
+    assert!(b.last_mask().is_some());
+    assert_eq!(b.last_mask().unwrap().len(), 16);
 }
