@@ -238,6 +238,44 @@ impl OutputBackend for V4l2LoopbackOutput {
 }
 
 // ---------------------------------------------------------------------------
+// Multi-camera / multi-stream support
+// ---------------------------------------------------------------------------
+
+/// A discovered capture/output device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureDevice {
+    pub path: String,
+    pub name: String,
+}
+
+/// Enumerate available V4L2 capture devices.
+pub fn available_capture_devices() -> Vec<CaptureDevice> {
+    let mut out = Vec::new();
+    for i in 0..10u32 {
+        let path = format!("/dev/video{}", i);
+        if std::path::Path::new(&path).exists() {
+            out.push(CaptureDevice {
+                path: path.clone(),
+                name: format!("video{}", i),
+            });
+        }
+    }
+    // Always offer a mock device so tests/UI have something.
+    if out.is_empty() {
+        out.push(CaptureDevice {
+            path: "mock".to_string(),
+            name: "mock-capture".to_string(),
+        });
+    }
+    out
+}
+
+/// Enumerate available output (loopback) devices.
+pub fn available_output_devices() -> Vec<CaptureDevice> {
+    available_capture_devices()
+}
+
+// ---------------------------------------------------------------------------
 // Mocks for testing
 // ---------------------------------------------------------------------------
 

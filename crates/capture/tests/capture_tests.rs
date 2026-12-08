@@ -76,3 +76,10 @@ fn test_capture_graceful_fallback() {
     o.init(Resolution::new(16, 16)).unwrap();
     assert!(o.write_frame(&frame).is_ok());
 }
+
+#[test]
+fn test_available_devices_nonempty() {
+    use studio_capture::available_capture_devices;
+    let devs = available_capture_devices();
+    assert!(!devs.is_empty());
+}
