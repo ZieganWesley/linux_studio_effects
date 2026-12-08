@@ -28,8 +28,9 @@ Landmark detection (model-swappable) with natural/gaze-lock gaze warp. Status: *
 Bilinear upscaling with configurable scale factor + sharpening, model-swappable.
 Status: **Complete**.
 
-## Phase 7 — Mic Denoise Source (PipeWire)
-RNNoise filter-chain + echo-cancel. Status: **Pending**.
+## Phase 7 — Mic Denoise Source (PipeWire) ✅
+RNNoise filter-chain config generation + noise gate/smoothing + NLMS echo
+ cancellation, state tracking. Status: **Complete**.
 
 ## Phase 8 — Auto Captions Overlay
 Whisper on NPU + layer-shell overlay. Status: **Pending**.

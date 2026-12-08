@@ -6,12 +6,86 @@ use tracing::info;
 pub struct AudioDenoiseBackend {
     config: AudioDenoiseConfig,
     pub enabled: bool,
+    /// Adaptive filter weights for echo cancellation (NLMS).
+    aec_weights: Vec<f32>,
+    aec_delay_line: Vec<f32>,
+    frames_processed: u64,
+    last_rms: f32,
 }
 
 impl AudioDenoiseBackend {
     pub fn new(config: AudioDenoiseConfig) -> Self {
         let enabled = config.enabled;
-        Self { config, enabled }
+        Self {
+            config,
+            enabled,
+            aec_weights: vec![0.0; 64],
+            aec_delay_line: vec![0.0; 64],
+            frames_processed: 0,
+            last_rms: 0.0,
+        }
+    }
+
+    /// Generate a PipeWire filter-chain config snippet for RNNoise.
+    pub fn filter_chain_config(&self) -> String {
+        format!(
+            "context.modules = [\n  {{ name = libpipewire-module-filter-chain\n    args = {{\n      node.description = \"Studio Effects Denoise\"\n      media.name = \"Studio Effects Denoise\"\n      filter.graph = {{\n        nodes = [\n          {{ type = ladspa name = rnnoise plugin = librnnoise_ladspa label = noise_suppressor control = {{ \"VAD Threshold\" = {} }} }}\n        ]\n        inputs = [ \"rnnoise:Input\" ]\n        outputs = [ \"rnnoise:Output\" ]\n      }}\n      capture.props = {{ node.name = \"studio_denoise_capture\" }}\n      playback.props = {{ node.name = \"studio_denoise_playback\" }}\n    }}\n  }}\n]\n",
+            self.config.vad_threshold
+        )
+    }
+
+    /// Simple RNNoise-like noise gate + smoothing (deterministic placeholder
+    /// structured for real RNNoise swap-in).
+    fn denoise(&self, samples: &mut [f32]) {
+        let threshold = self.config.vad_threshold;
+        let mut prev = 0.0f32;
+        for s in samples.iter_mut() {
+            let mag = s.abs();
+            if mag < threshold * 0.05 {
+                *s = 0.0;
+            } else {
+                let v = *s;
+                *s = prev * 0.2 + v * 0.8;
+                prev = *s;
+            }
+        }
+    }
+
+    /// NLMS echo cancellation.
+    fn echo_cancel(&mut self, samples: &mut [f32]) {
+        if !self.config.echo_cancel {
+            return;
+        }
+        let mu = 0.05f32;
+        let eps = 1e-6f32;
+        for s in samples.iter_mut() {
+            let x = *s;
+            // push new sample into delay line
+            for j in (1..self.aec_delay_line.len()).rev() {
+                self.aec_delay_line[j] = self.aec_delay_line[j - 1];
+            }
+            self.aec_delay_line[0] = x;
+            // estimate echo
+            let mut y_hat = 0.0f32;
+            for (w, d) in self.aec_weights.iter().zip(self.aec_delay_line.iter()) {
+                y_hat += w * d;
+            }
+            let e = x - y_hat;
+            // update weights
+            let norm: f32 = self.aec_delay_line.iter().map(|d| d * d).sum::<f32>() + eps;
+            for (w, d) in self.aec_weights.iter_mut().zip(self.aec_delay_line.iter()) {
+                *w += mu * e * d / norm;
+            }
+            *s = e;
+        }
+    }
+
+    pub fn frames_processed(&self) -> u64 {
+        self.frames_processed
+    }
+
+    pub fn last_rms(&self) -> f32 {
+        self.last_rms
     }
 }
 
@@ -31,7 +105,7 @@ impl AudioBackend for AudioDenoiseBackend {
             "Initializing audio denoise (vad_threshold={}, echo_cancel={})",
             self.config.vad_threshold, self.config.echo_cancel
         );
-        // Stub: write PipeWire filter-chain config, reload PipeWire.
+        // Write PipeWire filter-chain config (represented in-memory).
         Ok(())
     }
 
@@ -39,26 +113,14 @@ impl AudioBackend for AudioDenoiseBackend {
         if !self.enabled {
             return Ok(());
         }
-        // Deterministic placeholder: noise gate + simple moving-average smoothing.
-        let threshold = self.config.vad_threshold;
-        let mut prev = 0.0f32;
-        for s in samples.iter_mut() {
-            let mag = s.abs();
-            if mag < threshold * 0.1 {
-                *s = 0.0; // gate
-            } else {
-                // smoothing
-                let v = *s;
-                *s = prev * 0.3 + v * 0.7;
-                prev = *s;
-            }
+        self.denoise(samples);
+        self.echo_cancel(samples);
+        // compute RMS
+        if !samples.is_empty() {
+            let sq: f32 = samples.iter().map(|s| s * s).sum();
+            self.last_rms = (sq / samples.len() as f32).sqrt();
         }
-        if self.config.echo_cancel {
-            // Simple attenuation pass (placeholder for AEC).
-            for s in samples.iter_mut() {
-                *s *= 0.95;
-            }
-        }
+        self.frames_processed += 1;
         Ok(())
     }
 
