@@ -75,3 +75,16 @@ fn test_ocr_config_default() {
 fn test_eye_contact_mode_default() {
     assert_eq!(EyeContactMode::default(), EyeContactMode::Off);
 }
+
+#[test]
+fn test_quality_controller_adapt() {
+    let mut qc = QualityController::default();
+    for _ in 0..5 {
+        qc.record(50.0);
+    }
+    assert!(qc.should_drop_frame());
+    let before = qc.recommended_scale();
+    qc.adjust();
+    assert!(qc.recommended_scale() <= before);
+    assert!(qc.drop_count > 0);
+}

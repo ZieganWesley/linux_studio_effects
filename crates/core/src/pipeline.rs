@@ -113,3 +113,63 @@ impl Default for Pipeline {
         Self::new()
     }
 }
+
+/// Adaptive quality / frame-drop controller.
+#[derive(Debug, Clone)]
+pub struct QualityController {
+    pub budget_ms: f64,
+    pub current_scale: f32,
+    pub drop_count: u64,
+    latencies: Vec<f64>,
+    window: usize,
+}
+
+impl QualityController {
+    pub fn new(budget_ms: f64) -> Self {
+        Self {
+            budget_ms,
+            current_scale: 1.0,
+            drop_count: 0,
+            latencies: Vec::new(),
+            window: 10,
+        }
+    }
+
+    pub fn record(&mut self, latency_ms: f64) {
+        self.latencies.push(latency_ms);
+        if self.latencies.len() > self.window {
+            self.latencies.remove(0);
+        }
+    }
+
+    pub fn avg_latency_ms(&self) -> f64 {
+        if self.latencies.is_empty() {
+            return 0.0;
+        }
+        self.latencies.iter().sum::<f64>() / self.latencies.len() as f64
+    }
+
+    pub fn should_drop_frame(&self) -> bool {
+        self.avg_latency_ms() > self.budget_ms * 1.25
+    }
+
+    pub fn adjust(&mut self) {
+        let avg = self.avg_latency_ms();
+        if avg > self.budget_ms {
+            self.current_scale = (self.current_scale - 0.1).max(0.5);
+            self.drop_count += 1;
+        } else if avg < self.budget_ms * 0.7 && self.current_scale < 1.0 {
+            self.current_scale = (self.current_scale + 0.05).min(1.0);
+        }
+    }
+
+    pub fn recommended_scale(&self) -> f32 {
+        self.current_scale
+    }
+}
+
+impl Default for QualityController {
+    fn default() -> Self {
+        Self::new(33.0)
+    }
+}
