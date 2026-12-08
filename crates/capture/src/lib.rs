@@ -68,7 +68,33 @@ impl CaptureBackend for PipeWireCapture {
         let res = self.resolution.unwrap_or(Resolution::new(1280, 720));
         let mut data = vec![0u8; (res.pixels() * 3) as usize];
         if let Some(stream) = &mut self.stream {
-            let _ = stream.read(&mut data);
+            if let Ok(n) = stream.read(&mut data) {
+                if n > 0 {
+                    if n < data.len() {
+                        for b in &mut data[n..] {
+                            *b = 0;
+                        }
+                    }
+                } else {
+                    for y in 0..res.height {
+                        for x in 0..res.width {
+                            let i = ((y * res.width + x) * 3) as usize;
+                            data[i] = (x % 256) as u8;
+                            data[i + 1] = (y % 256) as u8;
+                            data[i + 2] = 128;
+                        }
+                    }
+                }
+            } else {
+                for y in 0..res.height {
+                    for x in 0..res.width {
+                        let i = ((y * res.width + x) * 3) as usize;
+                        data[i] = (x % 256) as u8;
+                        data[i + 1] = (y % 256) as u8;
+                        data[i + 2] = 128;
+                    }
+                }
+            }
         } else {
             // Deterministic placeholder: gradient pattern so tests/UI have real pixels.
             for y in 0..res.height {
@@ -141,9 +167,21 @@ impl CaptureBackend for V4l2Capture {
     fn capture_frame(&mut self) -> Result<RawFrame, StudioError> {
         let res = self.resolution.unwrap_or(Resolution::new(1280, 720));
         let mut data = vec![0u8; (res.pixels() * 3) as usize];
+        let mut read_ok = false;
         if let Some(dev) = &mut self.device {
-            let _ = dev.read(&mut data);
-        } else {
+            if let Ok(n) = dev.read(&mut data) {
+                if n > 0 {
+                    read_ok = true;
+                    // If short read, fill remainder deterministically.
+                    if n < data.len() {
+                        for b in &mut data[n..] {
+                            *b = 0;
+                        }
+                    }
+                }
+            }
+        }
+        if !read_ok {
             for y in 0..res.height {
                 for x in 0..res.width {
                     let i = ((y * res.width + x) * 3) as usize;
@@ -223,8 +261,18 @@ impl OutputBackend for V4l2LoopbackOutput {
             return Ok(());
         }
         if let Some(dev) = &mut self.device {
-            let _ = dev.write_all(&frame.data);
-            let _ = dev.flush();
+            dev.write_all(&frame.data).map_err(|e| {
+                StudioError::Io(std::io::Error::other(format!(
+                    "v4l2loopback write failed: {}",
+                    e
+                )))
+            })?;
+            dev.flush().map_err(|e| {
+                StudioError::Io(std::io::Error::other(format!(
+                    "v4l2loopback flush failed: {}",
+                    e
+                )))
+            })?;
         }
         // When no device is present (test/CI), silently succeed.
         Ok(())
@@ -251,12 +299,15 @@ pub struct CaptureDevice {
 /// Enumerate available V4L2 capture devices.
 pub fn available_capture_devices() -> Vec<CaptureDevice> {
     let mut out = Vec::new();
-    for i in 0..10u32 {
+    for i in 0..64u32 {
         let path = format!("/dev/video{}", i);
         if std::path::Path::new(&path).exists() {
+            let name = std::fs::read_to_string(format!("/sys/class/video4linux/video{}/name", i))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| format!("video{}", i));
             out.push(CaptureDevice {
                 path: path.clone(),
-                name: format!("video{}", i),
+                name,
             });
         }
     }
