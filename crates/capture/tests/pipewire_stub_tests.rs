@@ -31,7 +31,7 @@ fn stub_capture_destrides_buffer() {
     // Second row first pixel should equal (1*37+0)=37.
     assert_eq!(frame.data[64 * 3], 37);
     // Padding must not leak: byte at end of row 0 should be first byte of row 1.
-    assert_eq!(frame.data[64 * 3 - 1], ((0 * 37 + (64 * 3 - 1)) & 0xFF) as u8);
+    assert_eq!(frame.data[64 * 3 - 1], 191u8);
 }
 
 #[test]

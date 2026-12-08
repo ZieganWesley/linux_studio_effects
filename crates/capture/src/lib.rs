@@ -1056,32 +1056,89 @@ impl DynamicPipeWireBackend {
         }
 
         // Build a minimal SPA format pod for video/raw (mediaType=video, mediaSubtype=raw).
-        let mut pod: Vec<u8> = Vec::with_capacity(56);
+        let mut format_pod: Vec<u8> = Vec::with_capacity(56);
         // spa_pod header: size, type (SPA_TYPE_Object = 15)
-        pod.extend_from_slice(&48u32.to_le_bytes());
-        pod.extend_from_slice(&15u32.to_le_bytes());
+        format_pod.extend_from_slice(&48u32.to_le_bytes());
+        format_pod.extend_from_slice(&15u32.to_le_bytes());
         // spa_pod_object_body: object_type (SPA_TYPE_OBJECT_Format = 0x40003), id (SPA_PARAM_EnumFormat = 3)
-        pod.extend_from_slice(&0x00040003u32.to_le_bytes());
-        pod.extend_from_slice(&3u32.to_le_bytes());
+        format_pod.extend_from_slice(&0x00040003u32.to_le_bytes());
+        format_pod.extend_from_slice(&3u32.to_le_bytes());
         // prop mediaType: key=1, flags=0, pod(type=Id=3, size=4), value=SPA_MEDIA_TYPE_video=2
-        pod.extend_from_slice(&1u32.to_le_bytes()); // key
-        pod.extend_from_slice(&0u32.to_le_bytes()); // flags
-        pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
-        pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
-        pod.extend_from_slice(&2u32.to_le_bytes()); // value video
+        format_pod.extend_from_slice(&1u32.to_le_bytes()); // key
+        format_pod.extend_from_slice(&0u32.to_le_bytes()); // flags
+        format_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
+        format_pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
+        format_pod.extend_from_slice(&2u32.to_le_bytes()); // value video
         // prop mediaSubtype: key=2, flags=0, pod(type=Id, size=4), value=SPA_MEDIA_SUBTYPE_raw=1
-        pod.extend_from_slice(&2u32.to_le_bytes()); // key
-        pod.extend_from_slice(&0u32.to_le_bytes()); // flags
-        pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
-        pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
-        pod.extend_from_slice(&1u32.to_le_bytes()); // value raw
-        // pad to 8-byte alignment (56 already aligned)
-        while !pod.len().is_multiple_of(8) {
-            pod.push(0);
+        format_pod.extend_from_slice(&2u32.to_le_bytes()); // key
+        format_pod.extend_from_slice(&0u32.to_le_bytes()); // flags
+        format_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
+        format_pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
+        format_pod.extend_from_slice(&1u32.to_le_bytes()); // value raw
+        while !format_pod.len().is_multiple_of(8) {
+            format_pod.push(0);
         }
 
-        let pod_ptr = pod.as_ptr();
-        let params: [*const std::os::raw::c_void; 1] = [pod_ptr as *const std::os::raw::c_void];
+        // Build a SPA_PARAM_Buffers pod proposing explicit buffer allocation.
+        let width: usize = resolution.width as usize;
+        let height: usize = resolution.height as usize;
+        let bpp: usize = 3;
+        let stride: i32 = (width * bpp) as i32;
+        let size: i32 = (stride as usize * height) as i32;
+        let mut buffers_pod: Vec<u8> = Vec::with_capacity(136);
+        // spa_pod header: size=128, type=Object(15)
+        buffers_pod.extend_from_slice(&128u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&15u32.to_le_bytes());
+        // body: object_type=SPA_TYPE_OBJECT_ParamBuffers (0x40004), id=SPA_PARAM_Buffers (5)
+        buffers_pod.extend_from_slice(&0x00040004u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&5u32.to_le_bytes());
+        // helper to push an Int prop
+        // buffers (key=1)
+        buffers_pod.extend_from_slice(&1u32.to_le_bytes()); // key
+        buffers_pod.extend_from_slice(&0u32.to_le_bytes()); // flags
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes()); // pod type Int (SPA_TYPE_Int=4)
+        buffers_pod.extend_from_slice(&4i32.to_le_bytes()); // value: 4 buffers
+        // blocks (key=2)
+        buffers_pod.extend_from_slice(&2u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&0u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&1i32.to_le_bytes()); // 1 block
+        // size (key=3)
+        buffers_pod.extend_from_slice(&3u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&0u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&size.to_le_bytes());
+        // stride (key=4)
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&0u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&stride.to_le_bytes());
+        // align (key=5)
+        buffers_pod.extend_from_slice(&5u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&0u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&8i32.to_le_bytes());
+        // dataType (key=6): mask with MemPtr (1<<0)=1
+        buffers_pod.extend_from_slice(&6u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&0u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
+        buffers_pod.extend_from_slice(&1i32.to_le_bytes());
+        while !buffers_pod.len().is_multiple_of(8) {
+            buffers_pod.push(0);
+        }
+
+        let format_ptr = format_pod.as_ptr();
+        let buffers_ptr = buffers_pod.as_ptr();
+        let params: [*const std::os::raw::c_void; 2] = [
+            format_ptr as *const std::os::raw::c_void,
+            buffers_ptr as *const std::os::raw::c_void,
+        ];
         let params_ptr = params.as_ptr();
 
         // Connect the stream for capture: direction INPUT=0, target PW_ID_ANY, flags AUTOCONNECT|MAP_BUFFERS.
@@ -1093,10 +1150,10 @@ impl DynamicPipeWireBackend {
                 0xffffffff,
                 flags,
                 params_ptr,
-                1,
+                2,
             )
         };
-        let _ = pod_ptr; // keep pod alive
+        let _ = (format_ptr, buffers_ptr); // keep pods alive
 
         // Shared capture buffer.
         let captured: Mutex<Option<Vec<u8>>> = Mutex::new(None);
