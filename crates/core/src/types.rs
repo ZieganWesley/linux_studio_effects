@@ -1,0 +1,219 @@
+use serde::{Deserialize, Serialize};
+
+use crate::StudioError;
+
+/// Processing device preference for NPU inference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DevicePreference {
+    #[default]
+    Auto,
+    Npu,
+    IGpu,
+    Cpu,
+}
+
+/// Resolution for a video frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Resolution {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Resolution {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self { width, height }
+    }
+
+    pub fn pixels(&self) -> u64 {
+        self.width as u64 * self.height as u64
+    }
+}
+
+/// A raw video frame buffer (RGB24 or RGBA).
+#[derive(Debug, Clone)]
+pub struct RawFrame {
+    pub data: Vec<u8>,
+    pub resolution: Resolution,
+    pub format: PixelFormat,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PixelFormat {
+    Rgb24,
+    Rgba32,
+    Yuv420,
+}
+
+/// Effect intensity levels (0.0 = off, 1.0 = max).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EffectLevels {
+    pub portrait_blur: f32,
+    pub auto_frame: f32,
+    pub eye_contact: f32,
+    pub upscale: f32,
+    pub mic_denoise: f32,
+}
+
+impl Default for EffectLevels {
+    fn default() -> Self {
+        Self {
+            portrait_blur: 1.0,
+            auto_frame: 0.8,
+            eye_contact: 0.5,
+            upscale: 1.0,
+            mic_denoise: 1.0,
+        }
+    }
+}
+
+/// Auto-frame configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoFrameConfig {
+    pub enabled: bool,
+    pub min_zoom: f32,
+    pub max_zoom: f32,
+    pub padding: f32,
+    pub smoothing: f32,
+}
+
+impl Default for AutoFrameConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_zoom: 1.0,
+            max_zoom: 2.0,
+            padding: 0.15,
+            smoothing: 0.3,
+        }
+    }
+}
+
+/// Eye contact correction mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum EyeContactMode {
+    #[default]
+    Off,
+    Natural,
+    GazeLock,
+}
+
+/// Upscaler configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpscalerConfig {
+    pub enabled: bool,
+    pub scale_factor: u32,
+    pub model: UpscalerModel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UpscalerModel {
+    #[default]
+    EsrganTiny,
+    Fsrcnn,
+}
+
+impl Default for UpscalerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            scale_factor: 2,
+            model: UpscalerModel::EsrganTiny,
+        }
+    }
+}
+
+/// Caption display configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptionConfig {
+    pub enabled: bool,
+    pub language: String,
+    pub overlay_position: CaptionPosition,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CaptionPosition {
+    #[default]
+    Bottom,
+    Top,
+}
+
+impl Default for CaptionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            language: "en".to_string(),
+            overlay_position: CaptionPosition::Bottom,
+        }
+    }
+}
+
+/// OCR configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrConfig {
+    pub enabled: bool,
+    pub language: String,
+}
+
+impl Default for OcrConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            language: "eng".to_string(),
+        }
+    }
+}
+
+/// Audio denoise configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioDenoiseConfig {
+    pub enabled: bool,
+    pub vad_threshold: f32,
+    pub echo_cancel: bool,
+}
+
+impl Default for AudioDenoiseConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            vad_threshold: 0.5,
+            echo_cancel: true,
+        }
+    }
+}
+
+/// Full application configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AppConfig {
+    pub device: DevicePreference,
+    pub capture_resolution: Resolution,
+    pub output_resolution: Resolution,
+    pub effect_levels: EffectLevels,
+    pub auto_frame: AutoFrameConfig,
+    pub eye_contact_mode: EyeContactMode,
+    pub upscaler: UpscalerConfig,
+    pub captions: CaptionConfig,
+    pub ocr: OcrConfig,
+    pub audio_denoise: AudioDenoiseConfig,
+    pub virtual_camera_name: String,
+    pub virtual_mic_name: String,
+}
+
+impl AppConfig {
+    pub fn load(path: &str) -> Result<Self, StudioError> {
+        let contents =
+            std::fs::read_to_string(path).map_err(|e| StudioError::Config(e.to_string()))?;
+        toml::from_str(&contents).map_err(|e| StudioError::Config(e.to_string()))
+    }
+
+    pub fn save(&self, path: &str) -> Result<(), StudioError> {
+        let contents =
+            toml::to_string_pretty(self).map_err(|e| StudioError::Config(e.to_string()))?;
+        std::fs::write(path, contents).map_err(|e| StudioError::Config(e.to_string()))
+    }
+
+    pub fn default_path() -> String {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        format!("{}/.config/studio-effects/config.toml", home)
+    }
+}

@@ -1,0 +1,227 @@
+use eframe::egui;
+use studio_audio::AudioDenoiseBackend;
+use studio_captions::CaptionsBackend;
+use studio_core::{AppConfig, DevicePreference, EyeContactMode};
+use studio_eyecontact::EyeContactBackend;
+use studio_framing::FramingBackend;
+use studio_ocr::OcrBackend;
+use studio_segmentation::SegmentationBackend;
+use studio_upscaler::UpscalerBackend;
+use tracing::info;
+
+fn main() -> eframe::Result<()> {
+    tracing_subscriber::fmt::init();
+    info!("Starting Studio Effects");
+
+    let config = AppConfig::default();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([420.0, 640.0])
+            .with_title("Studio Effects"),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Studio Effects",
+        options,
+        Box::new(|_cc| Ok(Box::new(StudioApp::new(config)))),
+    )
+}
+
+struct StudioApp {
+    config: AppConfig,
+    segmentation: SegmentationBackend,
+    framing: FramingBackend,
+    eye_contact: EyeContactBackend,
+    upscaler: UpscalerBackend,
+    audio: AudioDenoiseBackend,
+    captions: CaptionsBackend,
+    ocr: OcrBackend,
+}
+
+impl StudioApp {
+    fn new(config: AppConfig) -> Self {
+        Self {
+            config,
+            segmentation: SegmentationBackend::default(),
+            framing: FramingBackend::default(),
+            eye_contact: EyeContactBackend::default(),
+            upscaler: UpscalerBackend::default(),
+            audio: AudioDenoiseBackend::default(),
+            captions: CaptionsBackend::default(),
+            ocr: OcrBackend::default(),
+        }
+    }
+
+    fn save_config(&self) {
+        let path = AppConfig::default_path();
+        if let Some(parent) = std::path::Path::new(&path).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(e) = self.config.save(&path) {
+            tracing::error!("Failed to save config: {}", e);
+        }
+    }
+}
+
+impl eframe::App for StudioApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("Studio Effects");
+            ui.separator();
+
+            // Device selector
+            ui.label("Processing Device");
+            egui::ComboBox::from_label("")
+                .selected_text(format!("{:?}", self.config.device))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.config.device, DevicePreference::Auto, "Auto");
+                    ui.selectable_value(&mut self.config.device, DevicePreference::Npu, "NPU");
+                    ui.selectable_value(&mut self.config.device, DevicePreference::IGpu, "iGPU");
+                    ui.selectable_value(&mut self.config.device, DevicePreference::Cpu, "CPU");
+                });
+
+            ui.separator();
+            ui.label("Effect Levels");
+
+            // Portrait blur
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.segmentation.enabled, "Portrait Blur");
+                ui.add(
+                    egui::Slider::new(&mut self.config.effect_levels.portrait_blur, 0.0..=1.0)
+                        .text("Level"),
+                );
+            });
+
+            // Auto frame
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.framing.enabled, "Auto Frame");
+                ui.add(
+                    egui::Slider::new(&mut self.config.effect_levels.auto_frame, 0.0..=1.0)
+                        .text("Level"),
+                );
+            });
+            if self.framing.enabled {
+                ui.indent("auto_frame_opts", |ui| {
+                    ui.add(
+                        egui::Slider::new(&mut self.config.auto_frame.min_zoom, 1.0..=1.5)
+                            .text("Min Zoom"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.config.auto_frame.max_zoom, 1.5..=3.0)
+                            .text("Max Zoom"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.config.auto_frame.padding, 0.0..=0.5)
+                            .text("Padding"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.config.auto_frame.smoothing, 0.0..=1.0)
+                            .text("Smoothing"),
+                    );
+                });
+            }
+
+            // Eye contact
+            ui.horizontal(|ui| {
+                let mut ec_enabled = self.eye_contact.mode() != EyeContactMode::Off;
+                if ui.checkbox(&mut ec_enabled, "Eye Contact").changed() {
+                    if ec_enabled {
+                        self.eye_contact.set_mode(EyeContactMode::Natural);
+                    } else {
+                        self.eye_contact.set_mode(EyeContactMode::Off);
+                    }
+                }
+                ui.add(
+                    egui::Slider::new(&mut self.config.effect_levels.eye_contact, 0.0..=1.0)
+                        .text("Level"),
+                );
+            });
+            if self.eye_contact.mode() != EyeContactMode::Off {
+                ui.indent("ec_opts", |ui| {
+                    let mut mode = self.eye_contact.mode();
+                    egui::ComboBox::from_label("Mode")
+                        .selected_text(format!("{:?}", mode))
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_value(&mut mode, EyeContactMode::Natural, "Natural")
+                                .clicked()
+                            {
+                                self.eye_contact.set_mode(EyeContactMode::Natural);
+                            }
+                            if ui
+                                .selectable_value(&mut mode, EyeContactMode::GazeLock, "Gaze Lock")
+                                .clicked()
+                            {
+                                self.eye_contact.set_mode(EyeContactMode::GazeLock);
+                            }
+                        });
+                });
+            }
+
+            // Upscaler
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.upscaler.enabled, "Live Upscaler");
+                ui.add(
+                    egui::Slider::new(&mut self.config.effect_levels.upscale, 0.0..=1.0)
+                        .text("Level"),
+                );
+            });
+            if self.upscaler.enabled {
+                ui.indent("up_opts", |ui| {
+                    ui.add(
+                        egui::Slider::new(&mut self.config.upscaler.scale_factor, 2..=4)
+                            .text("Scale"),
+                    );
+                });
+            }
+
+            ui.separator();
+            ui.label("Audio");
+
+            // Mic denoise
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.audio.enabled, "Mic Denoise");
+                ui.add(
+                    egui::Slider::new(&mut self.config.effect_levels.mic_denoise, 0.0..=1.0)
+                        .text("Level"),
+                );
+            });
+            if self.audio.enabled {
+                ui.indent("audio_opts", |ui| {
+                    ui.add(
+                        egui::Slider::new(&mut self.config.audio_denoise.vad_threshold, 0.0..=1.0)
+                            .text("VAD Threshold"),
+                    );
+                    ui.checkbox(&mut self.config.audio_denoise.echo_cancel, "Echo Cancel");
+                });
+            }
+
+            ui.separator();
+            ui.label("Captions & OCR");
+
+            // Captions
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.captions.enabled, "Auto Captions");
+            });
+
+            // OCR
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.ocr.enabled, "OCR Hotkey");
+            });
+
+            ui.separator();
+
+            // Save button
+            if ui.button("Save Settings").clicked() {
+                self.save_config();
+            }
+
+            ui.label(
+                egui::RichText::new("Backend: Rust | UI: egui")
+                    .small()
+                    .weak(),
+            );
+        });
+    }
+}

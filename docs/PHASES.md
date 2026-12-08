@@ -1,0 +1,35 @@
+# Implementation Phases
+
+Ordered simple → complex. Each phase is committed after verification
+(build + test under ulimit).
+
+## Phase 1 — UI Shell & Settings ✅
+egui minimal UI with effect toggles, level sliders, device selector,
+settings persistence. Status: **Complete**.
+
+## Phase 2 — Camera Capture + Virtual Camera Output
+PipeWire portal capture → v4l2loopback virtual camera. Status: **Pending**.
+
+## Phase 3 — Segmentation-Based Portrait Blur
+RVM/BiRefNet on NPU. Status: **Pending**.
+
+## Phase 4 — Auto-Framing + Tracking
+Face detection + smoothed crop/zoom. Status: **Pending**.
+
+## Phase 5 — Eye Contact Correction
+Landmark warp, natural/gaze-lock. Status: **Pending**.
+
+## Phase 6 — Live Camera Upscaler
+ESRGAN-tiny/FSRCNN on NPU. Status: **Pending**.
+
+## Phase 7 — Mic Denoise Source (PipeWire)
+RNNoise filter-chain + echo-cancel. Status: **Pending**.
+
+## Phase 8 — Auto Captions Overlay
+Whisper on NPU + layer-shell overlay. Status: **Pending**.
+
+## Phase 9 — OCR Hotkey
+Portal region select + RapidOCR. Status: **Pending**.
+
+## Phase 10 — Packaging & Distribution
+deb/rpm/pacman + install script. Status: **Pending**.

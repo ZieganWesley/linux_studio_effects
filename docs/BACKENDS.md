@@ -1,0 +1,31 @@
+# Backend Traits & Crates
+
+## Core Traits (`studio-core/src/pipeline.rs`)
+
+- `EffectBackend` — `name()`, `init()`, `process(&mut RawFrame)`, `is_enabled()`,
+  `set_enabled()`, `set_level()`
+- `CaptureBackend` — `name()`, `init(Resolution)`, `capture_frame()`, `release()`
+- `OutputBackend` — `name()`, `init(Resolution)`, `write_frame()`, `release()`
+- `AudioBackend` — `name()`, `init()`, `process_audio(&mut [f32])`, `release()`
+
+## Crate → Trait Mapping
+
+| Crate | Trait | Key Types |
+|---|---|---|
+| studio-capture | `CaptureBackend` | `PipeWireCapture`, `V4l2Capture` |
+| studio-segmentation | `EffectBackend` | `SegmentationBackend` |
+| studio-framing | `EffectBackend` | `FramingBackend` |
+| studio-eyecontact | `EffectBackend` | `EyeContactBackend` |
+| studio-upscaler | `EffectBackend` | `UpscalerBackend` |
+| studio-audio | `AudioBackend` | `AudioDenoiseBackend` |
+| studio-captions | `EffectBackend` | `CaptionsBackend` |
+| studio-ocr | `EffectBackend` | `OcrBackend` |
+
+## Adding a New Backend
+
+1. Create crate under `crates/<name>/`.
+2. Add to workspace `members` in root `Cargo.toml`.
+3. Add workspace dependency entry.
+4. Implement the relevant trait from `studio-core`.
+5. Add tests in `crates/<name>/tests/`.
+6. Add UI control in `crates/ui/src/main.rs`.
