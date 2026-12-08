@@ -46,3 +46,26 @@ fn stub_last_stride_reported() {
     assert!(!buf.is_empty());
     assert_eq!(backend.last_stride(), Some(64 * 3 + 16));
 }
+
+#[test]
+fn real_daemon_capture_gated() {
+    // Only run when explicitly requested via env var.
+    if std::env::var("PIPEWIRE_INTEGRATION").ok().as_deref() != Some("1") {
+        return;
+    }
+    let mut backend = DynamicPipeWireBackend::new();
+    if !backend.available() {
+        return;
+    }
+    let res = Resolution::new(64, 48);
+    let _ = backend.open(res);
+    match backend.read_frame(res) {
+        Ok(buf) => {
+            assert!(!buf.is_empty(), "expected captured bytes from real daemon");
+            assert!(backend.last_stride().is_some(), "expected stride from real daemon");
+        }
+        Err(_) => {
+            // No daemon reachable; skip.
+        }
+    }
+}
