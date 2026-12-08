@@ -43,3 +43,8 @@ Status: **Complete**.
 ## Phase 10 — Packaging & Distribution ✅
 install script, desktop entry, deb/rpm/pacman packaging files, Makefile
 package target. Status: **Complete**.
+
+## Pipeline Backend Extension ✅
+`PipelineRunner` now carries optional audio/captions/OCR backends that
+participate in the capture→process→output path, with per-frame level sync
+from UI controls. Status: **Complete**.

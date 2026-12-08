@@ -15,10 +15,16 @@ Camera (PipeWire portal / v4l2)
   → Auto-Frame + Tracking (crop + zoom)
   → Eye Contact (gaze warp)
   → Live Upscaler (sharpness restore)
+  → Captions (STT overlay)
+  → OCR (region → text → clipboard)
   → Virtual Camera (v4l2loopback + PipeWire node)
 ```
 
-Audio path: Mic → PipeWire filter-chain (RNNoise) + echo-cancel → CleanMic source.
+Audio path: Mic → PipeWire filter-chain (RNNoise) + NLMS echo-cancel → CleanMic source.
+
+`PipelineRunner` (studio-capture) wires `CaptureBackend` → `Pipeline` (segmentation,
+framing, eye-contact, upscaler) plus optional audio/captions/OCR backends →
+`OutputBackend`, syncing effect levels from UI controls each frame.
 
 ## Backend Traits (studio-core)
 

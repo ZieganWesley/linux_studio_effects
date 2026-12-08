@@ -6,13 +6,15 @@
   `set_enabled()`, `set_level()`
 - `CaptureBackend` — `name()`, `init(Resolution)`, `capture_frame()`, `release()`
 - `OutputBackend` — `name()`, `init(Resolution)`, `write_frame()`, `release()`
-- `AudioBackend` — `name()`, `init()`, `process_audio(&mut [f32])`, `release()`
+- `AudioBackend` — `name()`, `init()`, `process_audio(&mut [f32])`, `release()`,
+  `is_enabled()`, `set_enabled()`, `set_level()`, `set_vad_threshold()`,
+  `set_echo_cancel()`
 
 ## Crate → Trait Mapping
 
 | Crate | Trait | Key Types |
 |---|---|---|
-| studio-capture | `CaptureBackend`, `OutputBackend` | `PipeWireCapture`, `V4l2Capture`, `V4l2LoopbackOutput`, `MockCapture`, `MockOutput`, `PipelineRunner` |
+| studio-capture | `CaptureBackend`, `OutputBackend` | `PipeWireCapture`, `V4l2Capture`, `V4l2LoopbackOutput`, `MockCapture`, `MockOutput`, `PipelineRunner` (with optional audio/captions/OCR backends) |
 | studio-segmentation | `EffectBackend` | `SegmentationBackend` |
 | studio-framing | `EffectBackend` | `FramingBackend` |
 | studio-eyecontact | `EffectBackend` | `EyeContactBackend` |
