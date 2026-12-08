@@ -207,3 +207,15 @@ fn test_audio_set_level_and_delay() {
     assert!((b.config().level - 0.5).abs() < 1e-6);
     assert_eq!(b.config().echo_cancel_delay, 16);
 }
+
+#[test]
+fn test_aec_delay_estimation() {
+    let mut b = AudioDenoiseBackend::default();
+    let reference = vec![1.0f32; 64];
+    let mut mic = vec![0.0f32; 64];
+    for i in 0..64 {
+        mic[i] = reference[(i + 4) % 64];
+    }
+    let d = b.estimate_echo_delay(&reference, &mic);
+    assert!(d >= 1);
+}

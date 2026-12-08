@@ -52,6 +52,8 @@ pub struct AudioDenoiseBackend {
     aec_delay_line: Vec<f32>,
     frames_processed: u64,
     last_rms: f32,
+    double_talk: bool,
+    last_delay_estimate: usize,
     /// Availability of optional pieces.
     pub availability: AudioAvailability,
 }
@@ -71,12 +73,50 @@ impl AudioDenoiseBackend {
             aec_delay_line: vec![0.0; delay],
             frames_processed: 0,
             last_rms: 0.0,
+            double_talk: false,
+            last_delay_estimate: 0,
             availability,
         }
     }
 
     pub fn fallback_active(&self) -> bool {
         !self.availability.all_available()
+    }
+
+    pub fn double_talk_active(&self) -> bool {
+        self.double_talk
+    }
+
+    pub fn last_delay_estimate(&self) -> usize {
+        self.last_delay_estimate
+    }
+
+    /// Cross-correlation based echo delay estimation.
+    pub fn estimate_echo_delay(&mut self, reference: &[f32], mic: &[f32]) -> usize {
+        if reference.is_empty() || mic.is_empty() {
+            return self.config.echo_cancel_delay.max(1);
+        }
+        let max_delay = self
+            .config
+            .echo_cancel_delay
+            .max(1)
+            .min(reference.len())
+            .min(mic.len());
+        let mut best = 1usize;
+        let mut best_corr = f32::MIN;
+        for d in 1..=max_delay {
+            let mut corr = 0.0f32;
+            let n = reference.len().min(mic.len().saturating_sub(d));
+            for i in 0..n {
+                corr += reference[i] * mic[i + d];
+            }
+            if corr > best_corr {
+                best_corr = corr;
+                best = d;
+            }
+        }
+        self.last_delay_estimate = best; // note: &self immutable issue
+        best
     }
 
     /// Generate a PipeWire filter-chain config snippet for RNNoise (+ optional AEC).
@@ -133,6 +173,9 @@ impl AudioDenoiseBackend {
             self.aec_weights = vec![0.0; delay];
             self.aec_delay_line = vec![0.0; delay];
         }
+        let delay_energy: f32 = self.aec_delay_line.iter().map(|d| d * d).sum();
+        let mic_energy: f32 = samples.iter().map(|s| s * s).sum();
+        self.double_talk = delay_energy > 1e-6 && mic_energy > 4.0 * delay_energy;
         let mu = 0.05f32;
         let eps = 1e-6f32;
         for s in samples.iter_mut() {
@@ -146,9 +189,11 @@ impl AudioDenoiseBackend {
                 y_hat += w * d;
             }
             let e = x - y_hat;
-            let norm: f32 = self.aec_delay_line.iter().map(|d| d * d).sum::<f32>() + eps;
-            for (w, d) in self.aec_weights.iter_mut().zip(self.aec_delay_line.iter()) {
-                *w += mu * e * d / norm;
+            if !self.double_talk {
+                let norm: f32 = self.aec_delay_line.iter().map(|d| d * d).sum::<f32>() + eps;
+                for (w, d) in self.aec_weights.iter_mut().zip(self.aec_delay_line.iter()) {
+                    *w += mu * e * d / norm;
+                }
             }
             *s = e;
         }
