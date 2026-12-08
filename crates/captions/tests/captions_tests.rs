@@ -136,3 +136,12 @@ fn test_captions_backend_kind_fallback() {
     b.set_backend_kind(BackendKind::OnnxNpu);
     assert_eq!(b.init_inference().unwrap(), BackendKind::Placeholder);
 }
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_captions_try_ort_transcribe_none_without_session() {
+    let mut b = CaptionsBackend::default();
+    let samples = vec![0.5f32; 1600];
+    assert!(b.try_ort_transcribe(&samples, 0).is_none());
+    assert!(!b.has_ort_session());
+}

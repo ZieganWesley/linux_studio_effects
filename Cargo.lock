@@ -2996,6 +2996,8 @@ dependencies = [
 name = "studio-framing"
 version = "0.1.0"
 dependencies = [
+ "ndarray",
+ "ort",
  "studio-core",
  "thiserror 1.0.69",
  "tracing",

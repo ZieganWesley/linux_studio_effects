@@ -195,3 +195,18 @@ fn test_region_selector() {
     assert_eq!(r.w, 20);
     assert_eq!(r.h, 30);
 }
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_ocr_try_ort_extract_text_none_without_session() {
+    let mut b = OcrBackend::default();
+    let frame = vec![10u8; 8 * 8 * 3];
+    let region = OcrRegion {
+        x: 0,
+        y: 0,
+        w: 2,
+        h: 2,
+    };
+    assert!(b.try_ort_extract_text(&frame, region, 8).is_none());
+    assert!(!b.has_ort_session());
+}

@@ -121,3 +121,17 @@ fn test_segmentation_backend_kind_fallback() {
     assert_eq!(b.init_inference().unwrap(), BackendKind::Placeholder);
     assert!(b.device_availability().cpu);
 }
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_segmentation_try_ort_mask_none_without_session() {
+    let mut b = SegmentationBackend::default();
+    let frame = RawFrame {
+        data: vec![0u8; 4 * 4 * 3],
+        resolution: Resolution::new(4, 4),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    assert!(b.try_ort_mask(&frame).is_none());
+    assert!(!b.has_ort_session());
+}

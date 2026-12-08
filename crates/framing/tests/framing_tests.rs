@@ -103,3 +103,25 @@ fn test_framing_smoothing_state() {
     assert!(z2.is_finite());
     let _ = z1;
 }
+
+#[test]
+fn test_framing_backend_kind_fallback() {
+    use studio_core::BackendKind;
+    let mut b = FramingBackend::default();
+    b.set_backend_kind(BackendKind::OnnxNpu);
+    assert_eq!(b.init_inference().unwrap(), BackendKind::Placeholder);
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_framing_try_ort_faces_none_without_session() {
+    let mut b = FramingBackend::default();
+    let frame = studio_core::RawFrame {
+        data: vec![0u8; 4 * 4 * 3],
+        resolution: studio_core::Resolution::new(4, 4),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    assert!(b.try_ort_faces(&frame).is_none());
+    assert!(!b.has_ort_session());
+}
