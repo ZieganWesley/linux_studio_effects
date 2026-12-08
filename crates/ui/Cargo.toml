@@ -17,7 +17,6 @@ studio-eyecontact = { workspace = true }
 studio-upscaler = { workspace = true }
 studio-audio = { workspace = true }
 studio-captions = { workspace = true }
-studio-ocr = { workspace = true }
 
 eframe = { workspace = true }
 egui = { workspace = true }

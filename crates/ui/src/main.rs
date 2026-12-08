@@ -7,7 +7,6 @@ use studio_core::{
 };
 use studio_eyecontact::EyeContactBackend;
 use studio_framing::FramingBackend;
-use studio_ocr::OcrBackend;
 use studio_segmentation::SegmentationBackend;
 use studio_upscaler::UpscalerBackend;
 use tracing::info;
@@ -123,9 +122,6 @@ fn run_benchmark_with(cycles: usize, resolution: Resolution) -> BenchmarkReport 
     )));
     pipeline.add_stage(PipelineStage::new(Box::new(
         studio_captions::CaptionsBackend::default(),
-    )));
-    pipeline.add_stage(PipelineStage::new(Box::new(
-        studio_ocr::OcrBackend::default(),
     )));
 
     let mut capture = MockCapture::new(resolution);
@@ -279,8 +275,11 @@ struct StudioApp {
     upscaler: UpscalerBackend,
     audio: AudioDenoiseBackend,
     captions: CaptionsBackend,
-    ocr: OcrBackend,
     running: bool,
+    active_tab: usize,
+    video_preview: bool,
+    audio_preview: bool,
+    audio_samples: Vec<f32>,
     status: String,
     frames_processed: u64,
     runner: Option<PipelineRunner>,
@@ -296,8 +295,11 @@ impl StudioApp {
             upscaler: UpscalerBackend::default(),
             audio: AudioDenoiseBackend::default(),
             captions: CaptionsBackend::default(),
-            ocr: OcrBackend::default(),
             running: false,
+            active_tab: 0,
+            video_preview: false,
+            audio_preview: false,
+            audio_samples: vec![0.0; 256],
             status: "Stopped".to_string(),
             frames_processed: 0,
             runner: None,
@@ -354,9 +356,6 @@ impl StudioApp {
             if let Some(c) = runner.captions_mut() {
                 c.set_enabled(self.captions.enabled);
             }
-            if let Some(o) = runner.ocr_mut() {
-                o.set_enabled(self.ocr.enabled);
-            }
         }
     }
 
@@ -371,7 +370,6 @@ impl StudioApp {
         let mut runner = PipelineRunner::new(capture, pipeline, output);
         runner.set_audio(Box::new(AudioDenoiseBackend::default()));
         runner.set_captions(Box::new(CaptionsBackend::default()));
-        runner.set_ocr(Box::new(OcrBackend::default()));
         match runner.init(resolution) {
             Ok(()) => {
                 self.sync_pipeline_levels_with(&mut runner);
@@ -414,9 +412,6 @@ impl StudioApp {
         }
         if let Some(c) = runner.captions_mut() {
             c.set_enabled(self.captions.enabled);
-        }
-        if let Some(o) = runner.ocr_mut() {
-            o.set_enabled(self.ocr.enabled);
         }
     }
 
@@ -465,140 +460,180 @@ impl eframe::App for StudioApp {
                 });
 
             ui.separator();
-            ui.label("Effect Levels");
 
-            // Portrait blur
+            // Tab bar
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.segmentation.enabled, "Portrait Blur");
-                ui.add(
-                    egui::Slider::new(&mut self.config.effect_levels.portrait_blur, 0.0..=1.0)
-                        .text("Level"),
-                );
+                if ui.selectable_label(self.active_tab == 0, "Video").clicked() {
+                    self.active_tab = 0;
+                }
+                if ui.selectable_label(self.active_tab == 1, "Audio").clicked() {
+                    self.active_tab = 1;
+                }
             });
+            ui.separator();
 
-            // Auto frame
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.framing.enabled, "Auto Frame");
-                ui.add(
-                    egui::Slider::new(&mut self.config.effect_levels.auto_frame, 0.0..=1.0)
-                        .text("Level"),
-                );
-            });
-            if self.framing.enabled {
-                ui.indent("auto_frame_opts", |ui| {
+            if self.active_tab == 0 {
+                // ---- Video tab ----
+                ui.label("Video Effects");
+
+                // Portrait blur
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.segmentation.enabled, "Portrait Blur");
                     ui.add(
-                        egui::Slider::new(&mut self.config.auto_frame.min_zoom, 1.0..=1.5)
-                            .text("Min Zoom"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut self.config.auto_frame.max_zoom, 1.5..=3.0)
-                            .text("Max Zoom"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut self.config.auto_frame.padding, 0.0..=0.5)
-                            .text("Padding"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut self.config.auto_frame.smoothing, 0.0..=1.0)
-                            .text("Smoothing"),
+                        egui::Slider::new(&mut self.config.effect_levels.portrait_blur, 0.0..=1.0)
+                            .text("Level"),
                     );
                 });
-            }
 
-            // Eye contact
-            ui.horizontal(|ui| {
-                let mut ec_enabled = self.eye_contact.mode() != EyeContactMode::Off;
-                if ui.checkbox(&mut ec_enabled, "Eye Contact").changed() {
-                    if ec_enabled {
-                        self.eye_contact.set_mode(EyeContactMode::Natural);
-                    } else {
-                        self.eye_contact.set_mode(EyeContactMode::Off);
+                // Auto frame
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.framing.enabled, "Auto Frame");
+                    ui.add(
+                        egui::Slider::new(&mut self.config.effect_levels.auto_frame, 0.0..=1.0)
+                            .text("Level"),
+                    );
+                });
+                if self.framing.enabled {
+                    ui.indent("auto_frame_opts", |ui| {
+                        ui.add(egui::Slider::new(&mut self.config.auto_frame.min_zoom, 1.0..=1.5).text("Min Zoom"));
+                        ui.add(egui::Slider::new(&mut self.config.auto_frame.max_zoom, 1.5..=3.0).text("Max Zoom"));
+                        ui.add(egui::Slider::new(&mut self.config.auto_frame.padding, 0.0..=0.5).text("Padding"));
+                        ui.add(egui::Slider::new(&mut self.config.auto_frame.smoothing, 0.0..=1.0).text("Smoothing"));
+                    });
+                }
+
+                // Eye contact
+                ui.horizontal(|ui| {
+                    let mut ec_enabled = self.eye_contact.mode() != EyeContactMode::Off;
+                    if ui.checkbox(&mut ec_enabled, "Eye Contact").changed() {
+                        if ec_enabled {
+                            self.eye_contact.set_mode(EyeContactMode::Natural);
+                        } else {
+                            self.eye_contact.set_mode(EyeContactMode::Off);
+                        }
+                    }
+                    ui.add(
+                        egui::Slider::new(&mut self.config.effect_levels.eye_contact, 0.0..=1.0)
+                            .text("Level"),
+                    );
+                });
+                if self.eye_contact.mode() != EyeContactMode::Off {
+                    ui.indent("ec_opts", |ui| {
+                        let mut mode = self.eye_contact.mode();
+                        egui::ComboBox::from_label("Mode")
+                            .selected_text(format!("{:?}", mode))
+                            .show_ui(ui, |ui| {
+                                if ui.selectable_value(&mut mode, EyeContactMode::Natural, "Natural").clicked() {
+                                    self.eye_contact.set_mode(EyeContactMode::Natural);
+                                }
+                                if ui.selectable_value(&mut mode, EyeContactMode::GazeLock, "Gaze Lock").clicked() {
+                                    self.eye_contact.set_mode(EyeContactMode::GazeLock);
+                                }
+                            });
+                    });
+                }
+
+                // Upscaler
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.upscaler.enabled, "Live Upscaler");
+                    ui.add(
+                        egui::Slider::new(&mut self.config.effect_levels.upscale, 0.0..=1.0)
+                            .text("Level"),
+                    );
+                });
+                if self.upscaler.enabled {
+                    ui.indent("up_opts", |ui| {
+                        ui.add(egui::Slider::new(&mut self.config.upscaler.scale_factor, 2..=4).text("Scale"));
+                    });
+                }
+
+                ui.separator();
+                // Preview toggle (with/without)
+                ui.horizontal(|ui| {
+                    if ui.button("Preview").clicked() {
+                        self.video_preview = !self.video_preview;
+                    }
+                    ui.label(if self.video_preview { "Showing: WITH effects" } else { "Showing: WITHOUT effects" });
+                });
+                // Up/down indicator
+                ui.label(if self.video_preview { "▲ effects ON" } else { "▼ effects OFF" });
+
+                // Captions
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.captions.enabled, "Auto Captions");
+                });
+            } else {
+                // ---- Audio tab ----
+                ui.label("Audio Effects");
+
+                // Mic denoise
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.audio.enabled, "Mic Denoise");
+                    ui.add(
+                        egui::Slider::new(&mut self.config.effect_levels.mic_denoise, 0.0..=1.0)
+                            .text("Level"),
+                    );
+                });
+                if self.audio.enabled {
+                    ui.indent("audio_opts", |ui| {
+                        ui.add(egui::Slider::new(&mut self.config.audio_denoise.vad_threshold, 0.0..=1.0).text("VAD Threshold"));
+                        ui.checkbox(&mut self.config.audio_denoise.echo_cancel, "Echo Cancel");
+                        ui.add(egui::Slider::new(&mut self.config.audio_denoise.echo_cancel_delay, 1..=256).text("AEC Delay (taps)"));
+                    });
+                }
+
+                ui.separator();
+                // Preview toggle (with/without) + waveform
+                ui.horizontal(|ui| {
+                    if ui.button("Preview").clicked() {
+                        self.audio_preview = !self.audio_preview;
+                    }
+                    ui.label(if self.audio_preview { "WITH denoise" } else { "WITHOUT denoise" });
+                });
+                // Stacked waveforms: top = with, bottom = without
+                ui.label("Waveform (with)");
+                let mut with_samples = self.audio_samples.clone();
+                // apply denoise-ish gain to preview
+                if self.audio_preview {
+                    for s in with_samples.iter_mut() {
+                        *s *= 0.6;
                     }
                 }
-                ui.add(
-                    egui::Slider::new(&mut self.config.effect_levels.eye_contact, 0.0..=1.0)
-                        .text("Level"),
-                );
-            });
-            if self.eye_contact.mode() != EyeContactMode::Off {
-                ui.indent("ec_opts", |ui| {
-                    let mut mode = self.eye_contact.mode();
-                    egui::ComboBox::from_label("Mode")
-                        .selected_text(format!("{:?}", mode))
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_value(&mut mode, EyeContactMode::Natural, "Natural")
-                                .clicked()
-                            {
-                                self.eye_contact.set_mode(EyeContactMode::Natural);
-                            }
-                            if ui
-                                .selectable_value(&mut mode, EyeContactMode::GazeLock, "Gaze Lock")
-                                .clicked()
-                            {
-                                self.eye_contact.set_mode(EyeContactMode::GazeLock);
-                            }
-                        });
+                let points_with: Vec<egui::Pos2> = with_samples
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| egui::Pos2::new(i as f32, *v * 50.0))
+                    .collect();
+                let (_r, painter) = ui.allocate_painter(egui::Vec2::new(300.0, 60.0), egui::Sense::hover());
+                for w in points_with.windows(2) {
+                    painter.line_segment([w[0], w[1]], egui::Stroke::new(1.0_f32, egui::Color32::GREEN));
+                }
+                ui.label("Waveform (without)");
+                let points_without: Vec<egui::Pos2> = self
+                    .audio_samples
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| egui::Pos2::new(i as f32, *v * 50.0))
+                    .collect();
+                let (_r, painter) = ui.allocate_painter(egui::Vec2::new(300.0, 60.0), egui::Sense::hover());
+                for w in points_without.windows(2) {
+                    painter.line_segment([w[0], w[1]], egui::Stroke::new(1.0_f32, egui::Color32::RED));
+                }
+                // Audio playback up/down stacked
+                ui.horizontal(|ui| {
+                    if ui.button("Play Up").clicked() {
+                        // nudge samples up
+                        for s in self.audio_samples.iter_mut() {
+                            *s = (*s + 0.05).clamp(-1.0, 1.0);
+                        }
+                    }
+                    if ui.button("Play Down").clicked() {
+                        for s in self.audio_samples.iter_mut() {
+                            *s = (*s - 0.05).clamp(-1.0, 1.0);
+                        }
+                    }
                 });
             }
-
-            // Upscaler
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.upscaler.enabled, "Live Upscaler");
-                ui.add(
-                    egui::Slider::new(&mut self.config.effect_levels.upscale, 0.0..=1.0)
-                        .text("Level"),
-                );
-            });
-            if self.upscaler.enabled {
-                ui.indent("up_opts", |ui| {
-                    ui.add(
-                        egui::Slider::new(&mut self.config.upscaler.scale_factor, 2..=4)
-                            .text("Scale"),
-                    );
-                });
-            }
-
-            ui.separator();
-            ui.label("Audio");
-
-            // Mic denoise
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.audio.enabled, "Mic Denoise");
-                ui.add(
-                    egui::Slider::new(&mut self.config.effect_levels.mic_denoise, 0.0..=1.0)
-                        .text("Level"),
-                );
-            });
-            if self.audio.enabled {
-                ui.indent("audio_opts", |ui| {
-                    ui.add(
-                        egui::Slider::new(&mut self.config.audio_denoise.vad_threshold, 0.0..=1.0)
-                            .text("VAD Threshold"),
-                    );
-                    ui.checkbox(&mut self.config.audio_denoise.echo_cancel, "Echo Cancel");
-                    ui.add(
-                        egui::Slider::new(
-                            &mut self.config.audio_denoise.echo_cancel_delay,
-                            1..=256,
-                        )
-                        .text("AEC Delay (taps)"),
-                    );
-                });
-            }
-
-            ui.separator();
-            ui.label("Captions & OCR");
-
-            // Captions
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.captions.enabled, "Auto Captions");
-            });
-
-            // OCR
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.ocr.enabled, "OCR Hotkey");
-            });
 
             ui.separator();
 
@@ -617,7 +652,6 @@ impl eframe::App for StudioApp {
 
             ui.separator();
 
-            // Save button
             if ui.button("Save Settings").clicked() {
                 self.save_config();
             }

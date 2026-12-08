@@ -3039,7 +3039,6 @@ dependencies = [
  "studio-core",
  "studio-eyecontact",
  "studio-framing",
- "studio-ocr",
  "studio-segmentation",
  "studio-upscaler",
  "toml",
