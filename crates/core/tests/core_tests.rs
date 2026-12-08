@@ -118,3 +118,12 @@ fn test_export_diagnostics() {
     assert!(std::path::Path::new(dest).exists());
     let _ = std::fs::remove_file(dest);
 }
+
+#[test]
+fn test_i18n_translator() {
+    let tr = Translator::default();
+    assert_eq!(tr.t("app.title"), "Studio Effects");
+    assert_eq!(tr.t("btn.start"), "Start");
+    assert_eq!(Locale::from_code("es"), Locale::Es);
+    assert_eq!(Locale::Es.code(), "es");
+}
