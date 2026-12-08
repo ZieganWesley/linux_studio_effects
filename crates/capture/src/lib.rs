@@ -31,6 +31,11 @@ impl PipeWireCapture {
             stream: None,
         }
     }
+
+    /// Whether a real capture device/stream is available.
+    pub fn device_available(&self) -> bool {
+        self.stream.is_some() || std::path::Path::new("/dev/video0").exists()
+    }
 }
 
 impl Default for PipeWireCapture {
@@ -106,6 +111,10 @@ impl V4l2Capture {
             enabled: false,
             device: None,
         }
+    }
+
+    pub fn device_available(&self) -> bool {
+        std::path::Path::new(&self.device_path).exists()
     }
 }
 

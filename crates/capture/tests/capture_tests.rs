@@ -1,5 +1,5 @@
 use studio_capture::{create_capture, PipeWireCapture, V4l2Capture};
-use studio_core::{CaptureBackend, Resolution};
+use studio_core::{CaptureBackend, OutputBackend, Resolution};
 
 #[test]
 fn test_pipewire_capture_name() {
@@ -63,4 +63,16 @@ fn test_capture_release() {
     // After release, capture_frame still works with default resolution
     let frame = c.capture_frame().unwrap();
     assert!(!frame.data.is_empty());
+}
+
+#[test]
+fn test_capture_graceful_fallback() {
+    let mut c = PipeWireCapture::new();
+    c.init(Resolution::new(16, 16)).unwrap();
+    // Should succeed whether or not a real device exists.
+    let frame = c.capture_frame().unwrap();
+    assert_eq!(frame.data.len(), 16 * 16 * 3);
+    let mut o = studio_capture::V4l2LoopbackOutput::default();
+    o.init(Resolution::new(16, 16)).unwrap();
+    assert!(o.write_frame(&frame).is_ok());
 }
