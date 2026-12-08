@@ -159,3 +159,24 @@ fn test_verify_eyes_shape_rejects_invalid() {
     assert!(!studio_eyecontact::verify_eyes_shape(3, Some(4)));
     assert!(!studio_eyecontact::verify_eyes_shape(4, Some(2)));
 }
+
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_eyecontact_try_ort_eyes_loaded_session() {
+    use studio_core::BackendKind;
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model.onnx");
+    let mut b = EyeContactBackend::default();
+    b.set_backend_kind(BackendKind::OnnxCpu);
+    b.set_model_path(Some(path.to_string()));
+    assert_eq!(b.init_inference().unwrap(), BackendKind::OnnxCpu);
+    assert!(b.has_ort_session());
+    let frame = studio_core::RawFrame {
+        data: vec![0u8; 4 * 4 * 3],
+        resolution: studio_core::Resolution::new(4, 4),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let r = b.try_ort_eyes(&frame);
+    assert!(r.is_some());
+}

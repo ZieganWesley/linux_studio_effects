@@ -153,3 +153,25 @@ fn test_verify_mask_shape_rejects_wrong_spatial() {
     assert!(!studio_segmentation::verify_mask_shape(16, &[1, 2, 8], 4, 4));
     assert!(!studio_segmentation::verify_mask_shape(16, &[1, 4, 2], 4, 4));
 }
+
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_segmentation_try_ort_mask_loaded_session() {
+    use studio_core::BackendKind;
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model.onnx");
+    let mut b = SegmentationBackend::default();
+    b.set_backend_kind(BackendKind::OnnxCpu);
+    b.set_model_path(Some(path.to_string()));
+    assert_eq!(b.init_inference().unwrap(), BackendKind::OnnxCpu);
+    assert!(b.has_ort_session());
+    let frame = RawFrame {
+        data: vec![0u8; 4 * 4 * 3],
+        resolution: Resolution::new(4, 4),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let r = b.try_ort_mask(&frame);
+    assert!(r.is_some());
+    assert_eq!(r.unwrap().len(), 16);
+}

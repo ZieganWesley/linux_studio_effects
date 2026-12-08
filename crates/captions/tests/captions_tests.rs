@@ -157,3 +157,19 @@ fn test_verify_caption_shape_rejects_invalid() {
     assert!(!studio_captions::verify_caption_shape(&[2, 3], 5));
     assert!(!studio_captions::verify_caption_shape(&[2, 3], 7));
 }
+
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_captions_try_ort_transcribe_loaded_session() {
+    use studio_core::BackendKind;
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model.onnx");
+    let mut b = CaptionsBackend::default();
+    b.set_backend_kind(BackendKind::OnnxCpu);
+    b.set_model_path(Some(path.to_string()));
+    assert_eq!(b.init_inference().unwrap(), BackendKind::OnnxCpu);
+    assert!(b.has_ort_session());
+    let samples = vec![0.5f32; 4];
+    let r = b.try_ort_transcribe(&samples, 0);
+    assert!(r.is_some());
+}

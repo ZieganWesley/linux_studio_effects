@@ -210,3 +210,20 @@ fn test_ocr_try_ort_extract_text_none_without_session() {
     assert!(b.try_ort_extract_text(&frame, region, 8).is_none());
     assert!(!b.has_ort_session());
 }
+
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_ocr_try_ort_extract_text_loaded_session() {
+    use studio_core::BackendKind;
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model.onnx");
+    let mut b = OcrBackend::default();
+    b.set_backend_kind(BackendKind::OnnxCpu);
+    b.set_model_path(Some(path.to_string()));
+    assert_eq!(b.init_inference().unwrap(), BackendKind::OnnxCpu);
+    assert!(b.has_ort_session());
+    let region = OcrRegion { x: 0, y: 0, w: 2, h: 1 };
+    let data = vec![100u8; 6];
+    let r = b.try_ort_extract_text(&data, region, 2);
+    assert!(r.is_some());
+}
