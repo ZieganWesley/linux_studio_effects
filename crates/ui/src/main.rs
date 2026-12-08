@@ -112,30 +112,50 @@ fn run_benchmark() {
     let start_cpu = read_cpu_ticks();
     let wall_start = Instant::now();
 
+    let mut total_cap = 0u128;
+    let mut total_proc = 0u128;
+    let mut total_out = 0u128;
+    let mut total_audio = 0u128;
     for cycle in 1..=cycles {
         let c0 = read_cpu_ticks();
         let m0 = read_rss_kb();
         let t0 = Instant::now();
 
+        let tc = Instant::now();
         let mut frame = capture.capture_frame().unwrap();
+        let cap_us = tc.elapsed().as_micros();
+        let tp = Instant::now();
         pipeline.process_frame(&mut frame).unwrap();
+        let proc_us = tp.elapsed().as_micros();
+        let to = Instant::now();
         output.write_frame(&frame).unwrap();
+        let out_us = to.elapsed().as_micros();
+        let ta = Instant::now();
         let mut samples = vec![0.5f32; 256];
         audio.process_audio(&mut samples).unwrap();
+        let audio_us = ta.elapsed().as_micros();
 
         let elapsed = t0.elapsed();
         let c1 = read_cpu_ticks();
         let m1 = read_rss_kb();
         let ms = elapsed.as_micros() as f64 / 1000.0;
         total_ms += elapsed.as_micros();
+        total_cap += cap_us;
+        total_proc += proc_us;
+        total_out += out_us;
+        total_audio += audio_us;
         if m1 > peak_rss {
             peak_rss = m1;
         }
         println!(
-            "cycle {:>3}/{}: {:.3} ms | cpu_ticks {} | rss {} KB -> {} KB",
+            "cycle {:>3}/{}: total {:.3} ms (cap {:.3} + proc {:.3} + out {:.3} + audio {:.3}) | cpu_ticks {} | rss {} KB -> {} KB",
             cycle,
             cycles,
             ms,
+            cap_us as f64 / 1000.0,
+            proc_us as f64 / 1000.0,
+            out_us as f64 / 1000.0,
+            audio_us as f64 / 1000.0,
             c1.saturating_sub(c0),
             m0,
             m1
@@ -146,13 +166,28 @@ fn run_benchmark() {
     let end_cpu = read_cpu_ticks();
     let avg_ms = (total_ms as f64 / cycles as f64) / 1000.0;
     let fps = if avg_ms > 0.0 { 1000.0 / avg_ms } else { 0.0 };
+    let avg_cap = (total_cap as f64 / cycles as f64) / 1000.0;
+    let avg_proc = (total_proc as f64 / cycles as f64) / 1000.0;
+    let avg_out = (total_out as f64 / cycles as f64) / 1000.0;
+    let avg_audio = (total_audio as f64 / cycles as f64) / 1000.0;
+    let budget_ms = 33.0;
+    let pass = avg_ms <= budget_ms;
     println!();
     println!("=== Summary ===");
     println!("Status: OK (all {} cycles completed)", cycles);
     println!("Backend: Rust/CPU (NPU unavailable in this build)");
     println!("Total wall time: {:.3} s", wall.as_secs_f64());
-    println!("Avg latency: {:.3} ms/frame", avg_ms);
+    println!(
+        "Avg latency: {:.3} ms/frame (budget {:.1} ms) -> {}",
+        avg_ms,
+        budget_ms,
+        if pass { "PASS" } else { "FAIL" }
+    );
     println!("Throughput: {:.1} fps", fps);
+    println!(
+        "Per-stage avg: capture {:.3} ms | process {:.3} ms | output {:.3} ms | audio {:.3} ms",
+        avg_cap, avg_proc, avg_out, avg_audio
+    );
     println!("CPU ticks consumed: {}", end_cpu.saturating_sub(start_cpu));
     println!("Peak RSS: {} KB", peak_rss);
     println!("Frames written: {}", output.frames_written);
