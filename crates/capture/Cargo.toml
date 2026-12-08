@@ -6,9 +6,10 @@ license.workspace = true
 
 [features]
 default = ["pipewire"]
-pipewire = []
+pipewire = ["dep:libloading"]
 
 [dependencies]
 studio-core = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+libloading = { version = "0.8", optional = true }
