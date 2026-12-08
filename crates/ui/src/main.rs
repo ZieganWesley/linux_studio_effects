@@ -144,7 +144,7 @@ fn run_benchmark() {
 
     let wall = wall_start.elapsed();
     let end_cpu = read_cpu_ticks();
-    let avg_ms = total_ms as f64 / cycles as f64;
+    let avg_ms = (total_ms as f64 / cycles as f64) / 1000.0;
     let fps = if avg_ms > 0.0 { 1000.0 / avg_ms } else { 0.0 };
     println!();
     println!("=== Summary ===");
