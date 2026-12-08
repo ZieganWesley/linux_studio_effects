@@ -10,8 +10,161 @@ use studio_segmentation::SegmentationBackend;
 use studio_upscaler::UpscalerBackend;
 use tracing::info;
 
+fn read_cpu_ticks() -> u64 {
+    if let Ok(s) = std::fs::read_to_string("/proc/self/stat") {
+        let parts: Vec<&str> = s.split_whitespace().collect();
+        if parts.len() > 14 {
+            let utime: u64 = parts[13].parse().unwrap_or(0);
+            let stime: u64 = parts[14].parse().unwrap_or(0);
+            return utime + stime;
+        }
+    }
+    0
+}
+
+fn read_rss_kb() -> u64 {
+    if let Ok(s) = std::fs::read_to_string("/proc/self/statm") {
+        let parts: Vec<&str> = s.split_whitespace().collect();
+        if parts.len() > 1 {
+            let pages: u64 = parts[1].parse().unwrap_or(0);
+            return pages * 4; // 4 KB pages
+        }
+    }
+    0
+}
+
+fn hardware_summary() -> String {
+    let cpu = std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("model name"))
+                .map(|l| l.split(':').nth(1).unwrap_or("").trim().to_string())
+        })
+        .unwrap_or_else(|| "unknown CPU".to_string());
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let mem_kb = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("MemTotal"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse::<u64>().ok())
+        })
+        .unwrap_or(0);
+    format!("CPU: {} ({} cores), RAM: {} MB", cpu, cores, mem_kb / 1024)
+}
+
+fn run_benchmark() {
+    use std::time::Instant;
+    use studio_capture::{MockCapture, MockOutput};
+    use studio_core::{
+        AudioBackend, CaptureBackend, OutputBackend, Pipeline, PipelineStage, Resolution,
+    };
+
+    let cycles: usize = 50;
+    let resolution = Resolution::new(320, 240);
+
+    println!("=== Studio Effects Benchmark ===");
+    println!("Hardware: {}", hardware_summary());
+    println!(
+        "Backends: segmentation, framing, eye-contact, upscaler, audio-denoise, captions, ocr"
+    );
+    println!(
+        "Cycles: {} @ {}x{}",
+        cycles, resolution.width, resolution.height
+    );
+    println!();
+
+    // Build pipeline with all effect stages.
+    let mut pipeline = Pipeline::new();
+    pipeline.add_stage(PipelineStage::new(Box::new(
+        studio_segmentation::SegmentationBackend::default(),
+    )));
+    pipeline.add_stage(PipelineStage::new(Box::new(
+        studio_framing::FramingBackend::default(),
+    )));
+    pipeline.add_stage(PipelineStage::new(Box::new(
+        studio_eyecontact::EyeContactBackend::default(),
+    )));
+    pipeline.add_stage(PipelineStage::new(Box::new(
+        studio_upscaler::UpscalerBackend::default(),
+    )));
+    pipeline.add_stage(PipelineStage::new(Box::new(
+        studio_captions::CaptionsBackend::default(),
+    )));
+    pipeline.add_stage(PipelineStage::new(Box::new(
+        studio_ocr::OcrBackend::default(),
+    )));
+
+    let mut capture = MockCapture::new(resolution);
+    let mut output = MockOutput::new();
+    capture.init(resolution).unwrap();
+    output.init(resolution).unwrap();
+
+    let mut audio = studio_audio::AudioDenoiseBackend::default();
+    audio.init().unwrap();
+
+    let mut total_ms = 0u128;
+    let mut peak_rss = 0u64;
+    let start_cpu = read_cpu_ticks();
+    let wall_start = Instant::now();
+
+    for cycle in 1..=cycles {
+        let c0 = read_cpu_ticks();
+        let m0 = read_rss_kb();
+        let t0 = Instant::now();
+
+        let mut frame = capture.capture_frame().unwrap();
+        pipeline.process_frame(&mut frame).unwrap();
+        output.write_frame(&frame).unwrap();
+        let mut samples = vec![0.5f32; 256];
+        audio.process_audio(&mut samples).unwrap();
+
+        let elapsed = t0.elapsed();
+        let c1 = read_cpu_ticks();
+        let m1 = read_rss_kb();
+        let ms = elapsed.as_micros() as f64 / 1000.0;
+        total_ms += elapsed.as_micros();
+        if m1 > peak_rss {
+            peak_rss = m1;
+        }
+        println!(
+            "cycle {:>3}/{}: {:.3} ms | cpu_ticks {} | rss {} KB -> {} KB",
+            cycle,
+            cycles,
+            ms,
+            c1.saturating_sub(c0),
+            m0,
+            m1
+        );
+    }
+
+    let wall = wall_start.elapsed();
+    let end_cpu = read_cpu_ticks();
+    let avg_ms = total_ms as f64 / cycles as f64;
+    let fps = if avg_ms > 0.0 { 1000.0 / avg_ms } else { 0.0 };
+    println!();
+    println!("=== Summary ===");
+    println!("Status: OK (all {} cycles completed)", cycles);
+    println!("Backend: Rust/CPU (NPU unavailable in this build)");
+    println!("Total wall time: {:.3} s", wall.as_secs_f64());
+    println!("Avg latency: {:.3} ms/frame", avg_ms);
+    println!("Throughput: {:.1} fps", fps);
+    println!("CPU ticks consumed: {}", end_cpu.saturating_sub(start_cpu));
+    println!("Peak RSS: {} KB", peak_rss);
+    println!("Frames written: {}", output.frames_written);
+}
+
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--bench" || a == "bench") {
+        run_benchmark();
+        return Ok(());
+    }
     info!("Starting Studio Effects");
 
     let config = AppConfig::default();
