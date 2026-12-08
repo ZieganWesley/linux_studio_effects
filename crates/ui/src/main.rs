@@ -101,6 +101,18 @@ impl StudioApp {
                 s.enabled = self.upscaler.enabled;
                 s.level = self.config.effect_levels.upscale;
             }
+            // Sync audio/captions/ocr levels from UI controls each frame.
+            if let Some(a) = runner.audio_mut() {
+                a.set_enabled(self.audio.enabled);
+                a.set_vad_threshold(self.config.audio_denoise.vad_threshold);
+                a.set_echo_cancel(self.config.audio_denoise.echo_cancel);
+            }
+            if let Some(c) = runner.captions_mut() {
+                c.set_enabled(self.captions.enabled);
+            }
+            if let Some(o) = runner.ocr_mut() {
+                o.set_enabled(self.ocr.enabled);
+            }
         }
     }
 
@@ -110,11 +122,12 @@ impl StudioApp {
         }
         let resolution = studio_core::Resolution::new(1280, 720);
         let pipeline = self.build_pipeline();
-        // initial sync
-        // (levels applied in sync_pipeline_levels after runner creation)
         let capture = create_capture(true);
         let output: Box<dyn studio_core::OutputBackend> = Box::new(V4l2LoopbackOutput::default());
         let mut runner = PipelineRunner::new(capture, pipeline, output);
+        runner.set_audio(Box::new(AudioDenoiseBackend::default()));
+        runner.set_captions(Box::new(CaptionsBackend::default()));
+        runner.set_ocr(Box::new(OcrBackend::default()));
         match runner.init(resolution) {
             Ok(()) => {
                 self.sync_pipeline_levels_with(&mut runner);
@@ -147,6 +160,17 @@ impl StudioApp {
         if let Some(s) = pipeline.stages.get_mut(3) {
             s.enabled = self.upscaler.enabled;
             s.level = self.config.effect_levels.upscale;
+        }
+        if let Some(a) = runner.audio_mut() {
+            a.set_enabled(self.audio.enabled);
+            a.set_vad_threshold(self.config.audio_denoise.vad_threshold);
+            a.set_echo_cancel(self.config.audio_denoise.echo_cancel);
+        }
+        if let Some(c) = runner.captions_mut() {
+            c.set_enabled(self.captions.enabled);
+        }
+        if let Some(o) = runner.ocr_mut() {
+            o.set_enabled(self.ocr.enabled);
         }
     }
 

@@ -127,6 +127,25 @@ impl AudioBackend for AudioDenoiseBackend {
     fn release(&mut self) {
         self.enabled = false;
     }
+
+    fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        self.config.enabled = enabled;
+    }
+
+    fn set_level(&mut self, _level: f32) {}
+
+    fn set_vad_threshold(&mut self, v: f32) {
+        self.config.vad_threshold = v;
+    }
+
+    fn set_echo_cancel(&mut self, v: bool) {
+        self.config.echo_cancel = v;
+    }
 }
 
 impl AudioDenoiseBackend {

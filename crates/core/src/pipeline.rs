@@ -44,6 +44,13 @@ pub trait AudioBackend: Send {
     fn init(&mut self) -> Result<(), StudioError>;
     fn process_audio(&mut self, samples: &mut [f32]) -> Result<(), StudioError>;
     fn release(&mut self);
+    fn is_enabled(&self) -> bool {
+        true
+    }
+    fn set_enabled(&mut self, _enabled: bool) {}
+    fn set_level(&mut self, _level: f32) {}
+    fn set_vad_threshold(&mut self, _v: f32) {}
+    fn set_echo_cancel(&mut self, _v: bool) {}
 }
 
 /// Pipeline stage wrapper that tracks enabled state and level.

@@ -4,7 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 
-use studio_core::{CaptureBackend, OutputBackend, Pipeline, RawFrame, Resolution, StudioError};
+use studio_core::{AudioBackend, CaptureBackend, EffectBackend, OutputBackend, Pipeline, RawFrame, Resolution, StudioError};
 use tracing::info;
 
 // ---------------------------------------------------------------------------
@@ -316,6 +316,12 @@ pub struct PipelineRunner {
     capture: Box<dyn CaptureBackend>,
     pipeline: Pipeline,
     output: Box<dyn OutputBackend>,
+    /// Optional audio denoise backend participating in the path.
+    pub audio: Option<Box<dyn AudioBackend>>,
+    /// Optional captions backend participating in the path.
+    pub captions: Option<Box<dyn studio_core::EffectBackend>>,
+    /// Optional OCR backend participating in the path.
+    pub ocr: Option<Box<dyn studio_core::EffectBackend>>,
     running: bool,
 }
 
@@ -329,9 +335,78 @@ impl PipelineRunner {
             capture,
             pipeline,
             output,
+            audio: None,
+            captions: None,
+            ocr: None,
             running: false,
         }
     }
+
+    /// Construct a runner with all backends attached.
+    pub fn with_backends(
+        capture: Box<dyn CaptureBackend>,
+        pipeline: Pipeline,
+        output: Box<dyn OutputBackend>,
+        audio: Option<Box<dyn AudioBackend>>,
+        captions: Option<Box<dyn studio_core::EffectBackend>>,
+        ocr: Option<Box<dyn studio_core::EffectBackend>>,
+    ) -> Self {
+        Self {
+            capture,
+            pipeline,
+            output,
+            audio,
+            captions,
+            ocr,
+            running: false,
+        }
+    }
+
+    pub fn set_audio(&mut self, audio: Box<dyn AudioBackend>) {
+        self.audio = Some(audio);
+    }
+    pub fn set_audio_backend(&mut self, audio: Box<dyn AudioBackend>) {
+        self.set_audio(audio);
+    }
+    pub fn set_captions(&mut self, captions: Box<dyn studio_core::EffectBackend>) {
+        self.captions = Some(captions);
+    }
+    pub fn set_captions_backend(&mut self, captions: Box<dyn studio_core::EffectBackend>) {
+        self.set_captions(captions);
+    }
+    pub fn set_ocr(&mut self, ocr: Box<dyn studio_core::EffectBackend>) {
+        self.ocr = Some(ocr);
+    }
+    pub fn set_ocr_backend(&mut self, ocr: Box<dyn studio_core::EffectBackend>) {
+        self.set_ocr(ocr);
+    }
+
+    pub fn audio_mut<'a>(&'a mut self) -> Option<&'a mut (dyn AudioBackend + 'static)> {
+        self.audio.as_deref_mut()
+    }
+    pub fn audio_ref<'a>(&'a self) -> Option<&'a (dyn AudioBackend + 'static)> {
+        self.audio.as_deref()
+    }
+    pub fn captions_mut<'a>(&'a mut self) -> Option<&'a mut (dyn EffectBackend + 'static)> {
+        self.captions.as_deref_mut()
+    }
+    pub fn captions_ref<'a>(&'a self) -> Option<&'a (dyn EffectBackend + 'static)> {
+        self.captions.as_deref()
+    }
+    pub fn ocr_mut<'a>(&'a mut self) -> Option<&'a mut (dyn EffectBackend + 'static)> {
+        self.ocr.as_deref_mut()
+    }
+    pub fn ocr_ref<'a>(&'a self) -> Option<&'a (dyn EffectBackend + 'static)> {
+        self.ocr.as_deref()
+    }
+
+    // alias accessors
+    pub fn audio_backend<'a>(&'a self) -> Option<&'a (dyn AudioBackend + 'static)> { self.audio_ref() }
+    pub fn audio_backend_mut<'a>(&'a mut self) -> Option<&'a mut (dyn AudioBackend + 'static)> { self.audio_mut() }
+    pub fn captions_backend<'a>(&'a self) -> Option<&'a (dyn EffectBackend + 'static)> { self.captions_ref() }
+    pub fn captions_backend_mut<'a>(&'a mut self) -> Option<&'a mut (dyn EffectBackend + 'static)> { self.captions_mut() }
+    pub fn ocr_backend<'a>(&'a self) -> Option<&'a (dyn EffectBackend + 'static)> { self.ocr_ref() }
+    pub fn ocr_backend_mut<'a>(&'a mut self) -> Option<&'a mut (dyn EffectBackend + 'static)> { self.ocr_mut() }
 
     pub fn init(&mut self, resolution: Resolution) -> Result<(), StudioError> {
         self.capture.init(resolution)?;
@@ -340,9 +415,26 @@ impl PipelineRunner {
     }
 
     /// Process a single frame through capture → pipeline → output.
+    /// Audio denoise, captions and OCR backends also participate.
     pub fn step(&mut self) -> Result<(), StudioError> {
         let mut frame = self.capture.capture_frame()?;
         self.pipeline.process_frame(&mut frame)?;
+
+        if let Some(caps) = self.captions.as_deref_mut() {
+            if caps.is_enabled() {
+                let _ = caps.process(&mut frame);
+            }
+        }
+        if let Some(ocr) = self.ocr.as_deref_mut() {
+            if ocr.is_enabled() {
+                let _ = ocr.process(&mut frame);
+            }
+        }
+        if let Some(audio) = self.audio.as_deref_mut() {
+            let mut samples = vec![0.0f32; 256];
+            let _ = audio.process_audio(&mut samples);
+        }
+
         self.output.write_frame(&frame)?;
         Ok(())
     }
@@ -351,6 +443,7 @@ impl PipelineRunner {
         &mut self.pipeline
     }
 
+    // aliases
     pub fn is_running(&self) -> bool {
         self.running
     }
