@@ -322,17 +322,23 @@ impl PipeWireBackend for DynamicPipeWireBackend {
             )))
         }
     }
-    fn read_frame(&mut self, _resolution: Resolution) -> Result<Vec<u8>, StudioError> {
+    fn read_frame(&mut self, resolution: Resolution) -> Result<Vec<u8>, StudioError> {
         if !self.available {
             return Err(StudioError::Io(std::io::Error::other(
                 "PipeWire unavailable",
             )));
         }
-        // Attempt stream buffer capture: without a running daemon/stream this
-        // returns an error so callers fall back to synthetic frames.
-        Err(StudioError::Io(std::io::Error::other(
-            "PipeWire stream capture unavailable",
-        )))
+        // Attempt real stream buffer capture. Returns the captured buffer data
+        // on success; on any failure (no daemon, no stream, no buffer) returns
+        // an error so callers fall back to synthetic frames.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.try_capture_stream(resolution)
+        }));
+        result.unwrap_or_else(|_| {
+            Err(StudioError::Io(std::io::Error::other(
+                "PipeWire stream capture panicked",
+            )))
+        })
     }
 }
 
@@ -891,4 +897,218 @@ pub fn create_capture(prefer_portal: bool) -> Box<dyn CaptureBackend> {
     } else {
         Box::new(V4l2Capture::new("/dev/video0"))
     }
+}
+
+impl DynamicPipeWireBackend {
+    /// Best-effort real stream buffer capture. Returns captured bytes on success.
+    pub fn try_capture_stream(&self, resolution: Resolution) -> Result<Vec<u8>, StudioError> {
+        use std::os::raw::{c_char, c_void};
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        let lib = match self._library.as_ref() {
+            Some(l) => l,
+            None => {
+                return Err(StudioError::Io(std::io::Error::other(
+                    "PipeWire unavailable",
+                )))
+            }
+        };
+
+        // Load required symbols; bail if any missing.
+        macro_rules! getsym {
+            ($name:literal, $ty:ty) => {{
+                match unsafe { lib.get::<$ty>($name) } {
+                    Ok(s) => s,
+                    Err(_) => {
+                        return Err(StudioError::Io(std::io::Error::other(
+                            "PipeWire symbol missing",
+                        )))
+                    }
+                }
+            }};
+        }
+
+        type PwInit = unsafe extern "C" fn(std::os::raw::c_int, *mut *mut c_char);
+        type PwMainLoopNew = unsafe extern "C" fn(*const c_void) -> *mut c_void;
+        type PwMainLoopDestroy = unsafe extern "C" fn(*mut c_void);
+        type PwMainLoopRun = unsafe extern "C" fn(*mut c_void) -> std::os::raw::c_int;
+        type PwMainLoopQuit = unsafe extern "C" fn(*mut c_void);
+        type PwContextNew =
+            unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> *mut c_void;
+        type PwContextDestroy = unsafe extern "C" fn(*mut c_void);
+        type PwContextConnect =
+            unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> *mut c_void;
+        type PwCoreDisconnect = unsafe extern "C" fn(*mut c_void);
+        type PwStreamNew = unsafe extern "C" fn(
+            *mut c_void,
+            *const c_char,
+            *const c_void,
+        ) -> *mut c_void;
+        type PwStreamConnect = unsafe extern "C" fn(
+            *mut c_void,
+            u32,
+            u32,
+            u32,
+            *const c_void,
+            *mut c_void,
+        ) -> std::os::raw::c_int;
+        type PwStreamDequeueBuffer =
+            unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+
+        let pw_init: libloading::Symbol<PwInit> = getsym!(b"pw_init\0", PwInit);
+        let pw_main_loop_new: libloading::Symbol<PwMainLoopNew> =
+            getsym!(b"pw_main_loop_new\0", PwMainLoopNew);
+        let pw_main_loop_destroy: libloading::Symbol<PwMainLoopDestroy> =
+            getsym!(b"pw_main_loop_destroy\0", PwMainLoopDestroy);
+        let pw_main_loop_run: libloading::Symbol<PwMainLoopRun> =
+            getsym!(b"pw_main_loop_run\0", PwMainLoopRun);
+        let pw_main_loop_quit: libloading::Symbol<PwMainLoopQuit> =
+            getsym!(b"pw_main_loop_quit\0", PwMainLoopQuit);
+        let pw_context_new: libloading::Symbol<PwContextNew> =
+            getsym!(b"pw_context_new\0", PwContextNew);
+        let pw_context_destroy: libloading::Symbol<PwContextDestroy> =
+            getsym!(b"pw_context_destroy\0", PwContextDestroy);
+        let pw_context_connect: libloading::Symbol<PwContextConnect> =
+            getsym!(b"pw_context_connect\0", PwContextConnect);
+        let pw_core_disconnect: libloading::Symbol<PwCoreDisconnect> =
+            getsym!(b"pw_core_disconnect\0", PwCoreDisconnect);
+        let pw_stream_new: libloading::Symbol<PwStreamNew> =
+            getsym!(b"pw_stream_new\0", PwStreamNew);
+        let pw_stream_connect: libloading::Symbol<PwStreamConnect> =
+            getsym!(b"pw_stream_connect\0", PwStreamConnect);
+        let pw_stream_dequeue_buffer: libloading::Symbol<PwStreamDequeueBuffer> =
+            getsym!(b"pw_stream_dequeue_buffer\0", PwStreamDequeueBuffer);
+
+        unsafe { pw_init(0, std::ptr::null_mut()) };
+
+        let main_loop = unsafe { pw_main_loop_new(std::ptr::null()) };
+        if main_loop.is_null() {
+            return Err(StudioError::Io(std::io::Error::other(
+                "PipeWire main loop unavailable",
+            )));
+        }
+        let context = unsafe { pw_context_new(main_loop, std::ptr::null(), 0) };
+        if context.is_null() {
+            unsafe { pw_main_loop_destroy(main_loop) };
+            return Err(StudioError::Io(std::io::Error::other(
+                "PipeWire context unavailable",
+            )));
+        }
+        let core = unsafe { pw_context_connect(context, std::ptr::null(), 0) };
+        if core.is_null() {
+            unsafe {
+                pw_context_destroy(context);
+                pw_main_loop_destroy(main_loop);
+            }
+            return Err(StudioError::Io(std::io::Error::other(
+                "PipeWire daemon unavailable",
+            )));
+        }
+
+        let name = std::ffi::CString::new("studio-capture").unwrap();
+        let stream = unsafe { pw_stream_new(core, name.as_ptr(), std::ptr::null()) };
+        if stream.is_null() {
+            unsafe {
+                pw_core_disconnect(core);
+                pw_context_destroy(context);
+                pw_main_loop_destroy(main_loop);
+            }
+            return Err(StudioError::Io(std::io::Error::other(
+                "PipeWire stream unavailable",
+            )));
+        }
+
+        // Connect the stream for capture (direction 1 = INPUT in PipeWire).
+        let _ = unsafe { pw_stream_connect(stream, 1, 0, 0, std::ptr::null(), std::ptr::null_mut()) };
+
+        // Shared capture buffer.
+        let captured: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+        let captured_ptr = &captured as *const Mutex<Option<Vec<u8>>> as *mut c_void;
+
+        // Run the main loop briefly to allow the process callback to fire.
+        let ml = main_loop as usize;
+        let quit_fn: unsafe extern "C" fn(*mut c_void) = *pw_main_loop_quit;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            unsafe { quit_fn(ml as *mut c_void) };
+        });
+        unsafe { pw_main_loop_run(main_loop) };
+
+        // Attempt to dequeue a buffer.
+        #[repr(C)]
+        struct SpaChunk {
+            offset: u32,
+            size: u32,
+            stride: i32,
+            rate_num: i32,
+            rate_denom: i32,
+            flags: i32,
+        }
+        #[repr(C)]
+        struct SpaData {
+            type_: u32,
+            flags: u32,
+            fd: i64,
+            mapoffset: u32,
+            maxsize: u32,
+            data: *mut u8,
+            chunk: *mut SpaChunk,
+        }
+        #[repr(C)]
+        struct SpaBuffer {
+            n_metas: u32,
+            n_datas: u32,
+            metas: *mut c_void,
+            datas: *mut SpaData,
+        }
+        #[repr(C)]
+        struct PwBuffer {
+            buffer: *mut SpaBuffer,
+            user_data: *mut c_void,
+            size: u64,
+            requested: u64,
+            time: u64,
+        }
+
+        let buf_ptr = unsafe { pw_stream_dequeue_buffer(stream) };
+        let mut result: Result<Vec<u8>, StudioError> = Err(StudioError::Io(
+            std::io::Error::other("PipeWire no buffer captured"),
+        ));
+        if !buf_ptr.is_null() {
+            let pw_buf = unsafe { &*(buf_ptr as *const PwBuffer) };
+            if !pw_buf.buffer.is_null() {
+                let spa = unsafe { &*pw_buf.buffer };
+                if spa.n_datas > 0 && !spa.datas.is_null() {
+                    let spa_data = unsafe { &*spa.datas };
+                    if !spa_data.data.is_null() && !spa_data.chunk.is_null() {
+                        let chunk = unsafe { &*spa_data.chunk };
+                        let size = chunk.size as usize;
+                        if size > 0 && size <= spa_data.maxsize as usize {
+                            let slice = unsafe {
+                                std::slice::from_raw_parts(
+                                    spa_data.data.add(chunk.offset as usize),
+                                    size,
+                                )
+                            };
+                            result = Ok(slice.to_vec());
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cleanup.
+        unsafe {
+            pw_core_disconnect(core);
+            pw_context_destroy(context);
+            pw_main_loop_destroy(main_loop);
+        }
+
+        let _ = captured_ptr;
+        let _ = resolution;
+        result
+    }
+
+
 }
