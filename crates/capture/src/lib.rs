@@ -25,6 +25,10 @@ pub trait PipeWireBackend: Send {
     fn last_stride(&self) -> Option<usize> {
         None
     }
+    /// Negotiated pixel format (spa_video_format id), default RGB (15).
+    fn pixel_format(&self) -> i32 {
+        15
+    }
 }
 
 /// Fallback backend used when libpipewire cannot be loaded or no daemon is present.
@@ -55,6 +59,8 @@ pub struct DynamicPipeWireBackend {
     _library: Option<libloading::Library>,
     /// Stride (bytes per row) of the most recently captured buffer, if known.
     last_stride: Option<i32>,
+    /// Negotiated pixel format (spa_video_format), default RGB (15).
+    pixel_format: i32,
 }
 
 #[cfg(feature = "pipewire")]
@@ -83,12 +89,14 @@ impl DynamicPipeWireBackend {
                     available,
                     _library: Some(library),
                     last_stride: None,
+                    pixel_format: 15, // SPA_VIDEO_FORMAT_RGB
                 }
             }
             Err(_) => Self {
                 available: false,
                 _library: None,
                 last_stride: None,
+                pixel_format: 15,
             },
         }
     }
@@ -353,6 +361,9 @@ impl PipeWireBackend for DynamicPipeWireBackend {
     fn last_stride(&self) -> Option<usize> {
         self.last_stride.map(|s| s as usize)
     }
+    fn pixel_format(&self) -> i32 {
+        self.pixel_format
+    }
 }
 
 fn default_backend() -> Box<dyn PipeWireBackend> {
@@ -431,6 +442,14 @@ impl CaptureBackend for PipeWireCapture {
             if !buf.is_empty() {
                 read_ok = true;
                 let row_bytes = (res.width as usize) * 3;
+                let pf = self.backend.pixel_format();
+                if pf == 23 {
+                    // NV12 -> RGB24 conversion.
+                    let stride = self.backend.last_stride().unwrap_or(res.width as usize);
+                    let converted = nv12_to_rgb(&buf, res.width as usize, res.height as usize, stride);
+                    let n = converted.len().min(data.len());
+                    data[..n].copy_from_slice(&converted[..n]);
+                } else {
                 let stride = self.backend.last_stride();
                 match stride {
                     Some(s) if s > 0 && s != row_bytes => {
@@ -457,6 +476,7 @@ impl CaptureBackend for PipeWireCapture {
                         }
                     }
                 }
+                } // close else (non-NV12)
             }
         }
         if !read_ok {
@@ -1058,7 +1078,7 @@ impl DynamicPipeWireBackend {
         // Build a minimal SPA format pod for video/raw (mediaType=video, mediaSubtype=raw).
         let mut format_pod: Vec<u8> = Vec::with_capacity(56);
         // spa_pod header: size, type (SPA_TYPE_Object = 15)
-        format_pod.extend_from_slice(&48u32.to_le_bytes());
+        format_pod.extend_from_slice(&68u32.to_le_bytes());
         format_pod.extend_from_slice(&15u32.to_le_bytes());
         // spa_pod_object_body: object_type (SPA_TYPE_OBJECT_Format = 0x40003), id (SPA_PARAM_EnumFormat = 3)
         format_pod.extend_from_slice(&0x00040003u32.to_le_bytes());
@@ -1075,6 +1095,12 @@ impl DynamicPipeWireBackend {
         format_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
         format_pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
         format_pod.extend_from_slice(&1u32.to_le_bytes()); // value raw
+        // prop video format: key=SPA_FORMAT_VIDEO_format (0x20000), Id, value=SPA_VIDEO_FORMAT_RGB (15)
+        format_pod.extend_from_slice(&0x00020000u32.to_le_bytes()); // key
+        format_pod.extend_from_slice(&0u32.to_le_bytes()); // flags
+        format_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
+        format_pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
+        format_pod.extend_from_slice(&15u32.to_le_bytes()); // value RGB
         while !format_pod.len().is_multiple_of(8) {
             format_pod.push(0);
         }
@@ -1246,4 +1272,34 @@ impl DynamicPipeWireBackend {
     }
 
 
+}
+
+/// Convert an NV12 buffer (Y plane + interleaved UV plane) to packed RGB24.
+pub fn nv12_to_rgb(nv12: &[u8], width: usize, height: usize, stride: usize) -> Vec<u8> {
+    let mut rgb = vec![0u8; width * height * 3];
+    let uv_offset = stride * height;
+    for y in 0..height {
+        for x in 0..width {
+            if y * stride + x >= nv12.len() {
+                break;
+            }
+            let yval = nv12[y * stride + x] as i32;
+            let uv_x = (x / 2) * 2;
+            let uv_y = (y / 2) * stride;
+            let uv_idx = uv_offset + uv_y + uv_x;
+            let (u, v) = if uv_idx + 1 < nv12.len() {
+                ((nv12[uv_idx] as i32) - 128, (nv12[uv_idx + 1] as i32) - 128)
+            } else {
+                (0, 0)
+            };
+            let r = (yval + (1402 * v / 1000)).clamp(0, 255) as u8;
+            let g = (yval - (344 * u / 1000) - (714 * v / 1000)).clamp(0, 255) as u8;
+            let b = (yval + (1772 * u / 1000)).clamp(0, 255) as u8;
+            let i = (y * width + x) * 3;
+            rgb[i] = r;
+            rgb[i + 1] = g;
+            rgb[i + 2] = b;
+        }
+    }
+    rgb
 }

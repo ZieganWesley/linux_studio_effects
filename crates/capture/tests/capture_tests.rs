@@ -83,3 +83,18 @@ fn test_available_devices_nonempty() {
     let devs = available_capture_devices();
     assert!(!devs.is_empty());
 }
+
+#[test]
+fn test_nv12_to_rgb_conversion() {
+    use studio_capture::nv12_to_rgb;
+    // 2x2 NV12: Y plane all 255 (white), UV plane (128,128) neutral.
+    let stride = 2usize;
+    let mut nv12 = vec![255u8; stride * 2]; // Y plane: 2 rows * 2
+    nv12.extend_from_slice(&[128u8, 128u8, 128u8, 128u8]); // UV plane
+    let rgb = nv12_to_rgb(&nv12, 2, 2, stride);
+    assert_eq!(rgb.len(), 2 * 2 * 3);
+    // All pixels should be ~white.
+    for v in rgb.iter() {
+        assert!(*v > 200, "expected white-ish, got {}", v);
+    }
+}
