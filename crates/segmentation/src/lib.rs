@@ -84,10 +84,42 @@ impl SegmentationBackend {
 
     #[cfg(feature = "onnx")]
     pub fn try_ort_mask(&mut self, frame: &RawFrame) -> Option<Vec<f32>> {
-        // Model output shapes cannot be verified without a real model; fall back.
-        let _ = self.ort_session.as_mut()?;
-        let _ = frame;
-        None
+        use ndarray::Array4;
+        let session = self.ort_session.as_mut()?;
+        let w = frame.resolution.width as usize;
+        let h = frame.resolution.height as usize;
+        if w == 0 || h == 0 || frame.data.len() < w * h * 3 {
+            return None;
+        }
+        // Build NCHW input [1,3,h,w] normalized to [0,1].
+        let mut data = vec![0.0f32; 3 * h * w];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 3;
+                data[y * w + x] = frame.data[i] as f32 / 255.0;
+                data[h * w + y * w + x] = frame.data[i + 1] as f32 / 255.0;
+                data[2 * h * w + y * w + x] = frame.data[i + 2] as f32 / 255.0;
+            }
+        }
+        let input = Array4::from_shape_vec((1, 3, h, w), data).ok()?;
+        let tensor = ort::value::TensorRef::from_array_view(input.view()).ok()?;
+        let outputs = session.run(ort::inputs![tensor]).ok()?;
+        let (_, out) = outputs.iter().next()?;
+        let (shape, values) = out.try_extract_tensor::<f32>().ok()?;
+        // Verify output shape: total elements must equal h*w and trailing spatial
+        // dims (when present) must match h,w. Reject anything else as unverified.
+        if values.len() != w * h {
+            return None;
+        }
+        let dims: Vec<i64> = shape.iter().copied().collect();
+        if dims.len() >= 2 {
+            let sh = dims[dims.len() - 2] as usize;
+            let sw = dims[dims.len() - 1] as usize;
+            if sh != h || sw != w {
+                return None;
+            }
+        }
+        Some(values.to_vec())
     }
 
     pub fn last_mask(&self) -> Option<&[f32]> {
@@ -186,6 +218,11 @@ impl EffectBackend for SegmentationBackend {
         if w == 0 || h == 0 || frame.data.len() < w * h * 3 {
             return Ok(());
         }
+        #[cfg(feature = "onnx")]
+        let mask = self
+            .try_ort_mask(frame)
+            .unwrap_or_else(|| self.generate_mask(frame));
+        #[cfg(not(feature = "onnx"))]
         let mask = self.generate_mask(frame);
         self.last_mask = Some(mask.clone());
 
