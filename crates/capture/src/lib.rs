@@ -21,6 +21,10 @@ pub trait PipeWireBackend: Send {
     fn enumerate(&self) -> Vec<CaptureDevice>;
     fn open(&mut self, resolution: Resolution) -> Result<(), StudioError>;
     fn read_frame(&mut self, resolution: Resolution) -> Result<Vec<u8>, StudioError>;
+    /// Stride (bytes per row) reported by the most recently captured buffer, if known.
+    fn last_stride(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// Fallback backend used when libpipewire cannot be loaded or no daemon is present.
@@ -49,6 +53,8 @@ impl PipeWireBackend for FallbackPipeWireBackend {
 pub struct DynamicPipeWireBackend {
     available: bool,
     _library: Option<libloading::Library>,
+    /// Stride (bytes per row) of the most recently captured buffer, if known.
+    last_stride: Option<i32>,
 }
 
 #[cfg(feature = "pipewire")]
@@ -76,11 +82,13 @@ impl DynamicPipeWireBackend {
                 Self {
                     available,
                     _library: Some(library),
+                    last_stride: None,
                 }
             }
             Err(_) => Self {
                 available: false,
                 _library: None,
+                last_stride: None,
             },
         }
     }
@@ -328,6 +336,7 @@ impl PipeWireBackend for DynamicPipeWireBackend {
                 "PipeWire unavailable",
             )));
         }
+        self.last_stride = None;
         // Attempt real stream buffer capture. Returns the captured buffer data
         // on success; on any failure (no daemon, no stream, no buffer) returns
         // an error so callers fall back to synthetic frames.
@@ -339,6 +348,10 @@ impl PipeWireBackend for DynamicPipeWireBackend {
                 "PipeWire stream capture panicked",
             )))
         })
+    }
+
+    fn last_stride(&self) -> Option<usize> {
+        self.last_stride.map(|s| s as usize)
     }
 }
 
@@ -417,11 +430,31 @@ impl CaptureBackend for PipeWireCapture {
         if let Ok(buf) = self.backend.read_frame(res) {
             if !buf.is_empty() {
                 read_ok = true;
-                let n = buf.len().min(data.len());
-                data[..n].copy_from_slice(&buf[..n]);
-                if n < data.len() {
-                    for b in &mut data[n..] {
-                        *b = 0;
+                let row_bytes = (res.width as usize) * 3;
+                let stride = self.backend.last_stride();
+                match stride {
+                    Some(s) if s > 0 && s != row_bytes => {
+                        // De-stride: compact each row, dropping trailing padding.
+                        let rows = buf.len() / s;
+                        for y in 0..rows.min(res.height as usize) {
+                            let src_off = y * s;
+                            let dst_off = y * row_bytes;
+                            if src_off + row_bytes <= buf.len()
+                                && dst_off + row_bytes <= data.len()
+                            {
+                                data[dst_off..dst_off + row_bytes]
+                                    .copy_from_slice(&buf[src_off..src_off + row_bytes]);
+                            }
+                        }
+                    }
+                    _ => {
+                        let n = buf.len().min(data.len());
+                        data[..n].copy_from_slice(&buf[..n]);
+                        if n < data.len() {
+                            for b in &mut data[n..] {
+                                *b = 0;
+                            }
+                        }
                     }
                 }
             }
@@ -901,7 +934,7 @@ pub fn create_capture(prefer_portal: bool) -> Box<dyn CaptureBackend> {
 
 impl DynamicPipeWireBackend {
     /// Best-effort real stream buffer capture. Returns captured bytes on success.
-    pub fn try_capture_stream(&self, resolution: Resolution) -> Result<Vec<u8>, StudioError> {
+    pub fn try_capture_stream(&mut self, resolution: Resolution) -> Result<Vec<u8>, StudioError> {
         use std::os::raw::{c_char, c_void};
         use std::sync::Mutex;
         use std::time::Duration;
@@ -1134,6 +1167,7 @@ impl DynamicPipeWireBackend {
                                     size,
                                 )
                             };
+                            self.last_stride = Some(chunk.stride);
                             result = Ok(slice.to_vec());
                         }
                     }
