@@ -20,6 +20,76 @@ impl OcrRegion {
     }
 }
 
+/// A parsed global hotkey binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hotkey {
+    pub modifiers: Vec<String>,
+    pub key: String,
+}
+
+impl Hotkey {
+    pub fn parse(s: &str) -> Option<Self> {
+        let parts: Vec<&str> = s.split('+').map(|p| p.trim()).collect();
+        if parts.is_empty() {
+            return None;
+        }
+        let key = parts[parts.len() - 1].to_string();
+        let modifiers = parts[..parts.len() - 1]
+            .iter()
+            .map(|p| p.to_string())
+            .collect();
+        Some(Self { modifiers, key })
+    }
+
+    pub fn display(&self) -> String {
+        if self.modifiers.is_empty() {
+            self.key.clone()
+        } else {
+            format!("{}+{}", self.modifiers.join("+"), self.key)
+        }
+    }
+}
+
+/// Draggable region selector state for OCR/caption region selection.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegionSelector {
+    pub start: Option<(i32, i32)>,
+    pub end: Option<(i32, i32)>,
+    pub dragging: bool,
+}
+
+impl RegionSelector {
+    pub fn begin(&mut self, x: i32, y: i32) {
+        self.start = Some((x, y));
+        self.end = Some((x, y));
+        self.dragging = true;
+    }
+
+    pub fn update(&mut self, x: i32, y: i32) {
+        if self.dragging {
+            self.end = Some((x, y));
+        }
+    }
+
+    pub fn finish(&mut self) -> Option<OcrRegion> {
+        self.dragging = false;
+        match (self.start, self.end) {
+            (Some((x0, y0)), Some((x1, y1))) => {
+                let x = x0.min(x1).max(0) as u32;
+                let y = y0.min(y1).max(0) as u32;
+                let w = (x0 - x1).unsigned_abs();
+                let h = (y0 - y1).unsigned_abs();
+                if w == 0 || h == 0 {
+                    None
+                } else {
+                    Some(OcrRegion { x, y, w, h })
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 pub struct OcrBackend {
     config: OcrConfig,
     pub enabled: bool,

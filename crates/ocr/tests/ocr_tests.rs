@@ -173,3 +173,25 @@ fn test_ocr_backend_kind_fallback() {
     b.set_backend_kind(BackendKind::OnnxNpu);
     assert_eq!(b.init_inference().unwrap(), BackendKind::Placeholder);
 }
+
+#[test]
+fn test_hotkey_parse() {
+    use studio_ocr::Hotkey;
+    let h = Hotkey::parse("Ctrl+Shift+O").unwrap();
+    assert_eq!(h.modifiers, vec!["Ctrl".to_string(), "Shift".to_string()]);
+    assert_eq!(h.key, "O");
+    assert_eq!(h.display(), "Ctrl+Shift+O");
+}
+
+#[test]
+fn test_region_selector() {
+    use studio_ocr::RegionSelector;
+    let mut rs = RegionSelector::default();
+    rs.begin(10, 20);
+    rs.update(30, 50);
+    let r = rs.finish().unwrap();
+    assert_eq!(r.x, 10);
+    assert_eq!(r.y, 20);
+    assert_eq!(r.w, 20);
+    assert_eq!(r.h, 30);
+}
