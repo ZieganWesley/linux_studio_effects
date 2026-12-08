@@ -955,6 +955,7 @@ impl DynamicPipeWireBackend {
         ) -> std::os::raw::c_int;
         type PwStreamDequeueBuffer =
             unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+        type PwStreamDestroy = unsafe extern "C" fn(*mut c_void);
 
         let pw_init: libloading::Symbol<PwInit> = getsym!(b"pw_init\0", PwInit);
         let pw_main_loop_new: libloading::Symbol<PwMainLoopNew> =
@@ -979,6 +980,8 @@ impl DynamicPipeWireBackend {
             getsym!(b"pw_stream_connect\0", PwStreamConnect);
         let pw_stream_dequeue_buffer: libloading::Symbol<PwStreamDequeueBuffer> =
             getsym!(b"pw_stream_dequeue_buffer\0", PwStreamDequeueBuffer);
+        let pw_stream_destroy: libloading::Symbol<PwStreamDestroy> =
+            getsym!(b"pw_stream_destroy\0", PwStreamDestroy);
 
         unsafe { pw_init(0, std::ptr::null_mut()) };
 
@@ -1100,6 +1103,7 @@ impl DynamicPipeWireBackend {
 
         // Cleanup.
         unsafe {
+            pw_stream_destroy(stream);
             pw_core_disconnect(core);
             pw_context_destroy(context);
             pw_main_loop_destroy(main_loop);
