@@ -123,7 +123,9 @@ impl EffectBackend for FramingBackend {
         let target_zoom = (wf / (face.w * (1.0 + self.config.padding * 2.0)))
             .min(hf / (face.h * (1.0 + self.config.padding * 2.0)))
             .clamp(self.config.min_zoom, self.config.max_zoom);
-        let target_zoom = target_zoom.min(self.config.max_zoom).max(self.config.min_zoom);
+        let target_zoom = target_zoom
+            .min(self.config.max_zoom)
+            .max(self.config.min_zoom);
 
         // Smooth toward target using config.smoothing (0..1).
         let alpha = self.config.smoothing.clamp(0.0, 1.0);

@@ -21,8 +21,8 @@ replace modes, soft edges, and mask exposure. Status: **Complete**.
 Deterministic face detection (structured for model swap-in) with smoothed
 crop/zoom tracking, padding, and state exposure. Status: **Complete**.
 
-## Phase 5 — Eye Contact Correction
-Landmark warp, natural/gaze-lock. Status: **Pending**.
+## Phase 5 — Eye Contact Correction ✅
+Landmark detection (model-swappable) with natural/gaze-lock gaze warp. Status: **Complete**.
 
 ## Phase 6 — Live Camera Upscaler
 ESRGAN-tiny/FSRCNN on NPU. Status: **Pending**.
