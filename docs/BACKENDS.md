@@ -8,7 +8,7 @@
 - `OutputBackend` — `name()`, `init(Resolution)`, `write_frame()`, `release()`
 - `AudioBackend` — `name()`, `init()`, `process_audio(&mut [f32])`, `release()`,
   `is_enabled()`, `set_enabled()`, `set_level()`, `set_vad_threshold()`,
-  `set_echo_cancel()`
+  `set_echo_cancel()`, `set_echo_cancel_delay()`
 
 ## Crate → Trait Mapping
 

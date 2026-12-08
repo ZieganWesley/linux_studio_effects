@@ -30,7 +30,9 @@ Status: **Complete**.
 
 ## Phase 7 — Mic Denoise Source (PipeWire) ✅
 RNNoise filter-chain config generation + noise gate/smoothing + NLMS echo
- cancellation, state tracking. Status: **Complete**.
+ cancellation, with graceful fallback when PipeWire/RNNoise/AEC are unavailable,
+ configurable VAD threshold, level, and AEC delay, plus availability-aware
+ filter-chain construction. Status: **Complete**.
 
 ## Phase 8 — Auto Captions Overlay ✅
 STT transcription (model-swappable) producing timed segments + position-aware

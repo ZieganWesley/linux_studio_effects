@@ -257,8 +257,10 @@ impl StudioApp {
             // Sync audio/captions/ocr levels from UI controls each frame.
             if let Some(a) = runner.audio_mut() {
                 a.set_enabled(self.audio.enabled);
+                a.set_level(self.config.effect_levels.mic_denoise);
                 a.set_vad_threshold(self.config.audio_denoise.vad_threshold);
                 a.set_echo_cancel(self.config.audio_denoise.echo_cancel);
+                a.set_echo_cancel_delay(self.config.audio_denoise.echo_cancel_delay);
             }
             if let Some(c) = runner.captions_mut() {
                 c.set_enabled(self.captions.enabled);
@@ -316,8 +318,10 @@ impl StudioApp {
         }
         if let Some(a) = runner.audio_mut() {
             a.set_enabled(self.audio.enabled);
+            a.set_level(self.config.effect_levels.mic_denoise);
             a.set_vad_threshold(self.config.audio_denoise.vad_threshold);
             a.set_echo_cancel(self.config.audio_denoise.echo_cancel);
+            a.set_echo_cancel_delay(self.config.audio_denoise.echo_cancel_delay);
         }
         if let Some(c) = runner.captions_mut() {
             c.set_enabled(self.captions.enabled);
@@ -484,6 +488,13 @@ impl eframe::App for StudioApp {
                             .text("VAD Threshold"),
                     );
                     ui.checkbox(&mut self.config.audio_denoise.echo_cancel, "Echo Cancel");
+                    ui.add(
+                        egui::Slider::new(
+                            &mut self.config.audio_denoise.echo_cancel_delay,
+                            1..=256,
+                        )
+                        .text("AEC Delay (taps)"),
+                    );
                 });
             }
 

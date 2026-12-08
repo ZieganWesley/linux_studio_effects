@@ -51,6 +51,7 @@ pub trait AudioBackend: Send {
     fn set_level(&mut self, _level: f32) {}
     fn set_vad_threshold(&mut self, _v: f32) {}
     fn set_echo_cancel(&mut self, _v: bool) {}
+    fn set_echo_cancel_delay(&mut self, _v: usize) {}
 }
 
 /// Pipeline stage wrapper that tracks enabled state and level.
