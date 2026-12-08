@@ -1,0 +1,41 @@
+#![cfg(feature = "pipewire")]
+
+use studio_capture::{DynamicPipeWireBackend, PipeWireBackend, PipeWireCapture};
+use studio_core::{CaptureBackend, Resolution};
+
+#[test]
+fn stub_backend_is_available() {
+    let b = DynamicPipeWireBackend::new();
+    assert!(b.available(), "stub libpipewire should be available");
+}
+
+#[test]
+fn stub_capture_destrides_buffer() {
+    let backend = DynamicPipeWireBackend::new();
+    assert!(backend.available());
+    let mut cap = PipeWireCapture::with_backend(Box::new(backend));
+    let res = Resolution::new(64, 48);
+    cap.init(res).unwrap();
+    let frame = cap.capture_frame().unwrap();
+    assert_eq!(frame.resolution.width, 64);
+    assert_eq!(frame.resolution.height, 48);
+    assert_eq!(frame.data.len(), 64 * 48 * 3);
+
+    // First row first pixel should equal stub's (0*37+0)=0.
+    assert_eq!(frame.data[0], 0);
+    // Second row first pixel should equal (1*37+0)=37.
+    assert_eq!(frame.data[64 * 3], 37);
+    // Padding must not leak: byte at end of row 0 should be first byte of row 1.
+    assert_eq!(frame.data[64 * 3 - 1], ((0 * 37 + (64 * 3 - 1)) & 0xFF) as u8);
+}
+
+#[test]
+fn stub_last_stride_reported() {
+    let mut backend = DynamicPipeWireBackend::new();
+    assert!(backend.available());
+    let res = Resolution::new(64, 48);
+    let _ = backend.open(res);
+    let buf = backend.read_frame(res).unwrap();
+    assert!(!buf.is_empty());
+    assert_eq!(backend.last_stride(), Some(64 * 3 + 16));
+}
