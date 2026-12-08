@@ -1,12 +1,33 @@
-//! Auto-framing: smooth crop+zoom to keep subject centered.
+//! Auto-framing: detect subject, smooth crop+zoom to keep them centered.
 
 use studio_core::{AutoFrameConfig, EffectBackend, RawFrame, StudioError};
 use tracing::info;
+
+/// A detected face bounding box in pixel coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FaceBox {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl FaceBox {
+    pub fn center(&self) -> (f32, f32) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+}
 
 pub struct FramingBackend {
     config: AutoFrameConfig,
     pub enabled: bool,
     level: f32,
+    /// Smoothed crop region (cx, cy, zoom). None until first detection.
+    crop_cx: Option<f32>,
+    crop_cy: Option<f32>,
+    crop_zoom: Option<f32>,
+    /// Last detected faces.
+    last_faces: Vec<FaceBox>,
 }
 
 impl FramingBackend {
@@ -16,7 +37,46 @@ impl FramingBackend {
             config,
             enabled,
             level: 1.0,
+            crop_cx: None,
+            crop_cy: None,
+            crop_zoom: None,
+            last_faces: Vec::new(),
         }
+    }
+
+    /// Deterministic placeholder face detection (structured for model swap-in).
+    pub fn detect_faces(&self, frame: &RawFrame) -> Vec<FaceBox> {
+        let w = frame.resolution.width as f32;
+        let h = frame.resolution.height as f32;
+        if w == 0.0 || h == 0.0 {
+            return Vec::new();
+        }
+        // Placeholder: a single centered face occupying ~25% of frame.
+        let fw = w * 0.25;
+        let fh = h * 0.33;
+        let fx = (w - fw) / 2.0;
+        let fy = h * 0.15;
+        vec![FaceBox {
+            x: fx,
+            y: fy,
+            w: fw,
+            h: fh,
+        }]
+    }
+
+    pub fn last_faces(&self) -> &[FaceBox] {
+        &self.last_faces
+    }
+
+    pub fn crop_center(&self) -> Option<(f32, f32)> {
+        match (self.crop_cx, self.crop_cy) {
+            (Some(cx), Some(cy)) => Some((cx, cy)),
+            _ => None,
+        }
+    }
+
+    pub fn crop_zoom(&self) -> Option<f32> {
+        self.crop_zoom
     }
 }
 
@@ -33,8 +93,8 @@ impl EffectBackend for FramingBackend {
 
     fn init(&mut self) -> Result<(), StudioError> {
         info!(
-            "Initializing framing backend (min_zoom={}, max_zoom={})",
-            self.config.min_zoom, self.config.max_zoom
+            "Initializing framing backend (min_zoom={}, max_zoom={}, padding={}, smoothing={})",
+            self.config.min_zoom, self.config.max_zoom, self.config.padding, self.config.smoothing
         );
         Ok(())
     }
@@ -43,21 +103,50 @@ impl EffectBackend for FramingBackend {
         if !self.enabled || self.level <= 0.0 {
             return Ok(());
         }
-        // Deterministic placeholder: center-zoom the frame by a factor derived
-        // from level and auto_frame config.
         let w = frame.resolution.width as usize;
         let h = frame.resolution.height as usize;
         if w == 0 || h == 0 {
             return Ok(());
         }
-        let zoom =
-            1.0 + (self.level * (self.config.max_zoom - 1.0)).min(self.config.max_zoom - 1.0);
+        // Detect faces (placeholder).
+        let faces = self.detect_faces(frame);
+        self.last_faces = faces.clone();
+        if faces.is_empty() {
+            return Ok(());
+        }
+        // Target: center on the first face, zoom to fit with padding.
+        let face = &faces[0];
+        let (fcx, fcy) = face.center();
+        let wf = frame.resolution.width as f32;
+        let hf = frame.resolution.height as f32;
+        // Desired zoom: fit face + padding into frame.
+        let target_zoom = (wf / (face.w * (1.0 + self.config.padding * 2.0)))
+            .min(hf / (face.h * (1.0 + self.config.padding * 2.0)))
+            .clamp(self.config.min_zoom, self.config.max_zoom);
+        let target_zoom = target_zoom.min(self.config.max_zoom).max(self.config.min_zoom);
+
+        // Smooth toward target using config.smoothing (0..1).
+        let alpha = self.config.smoothing.clamp(0.0, 1.0);
+        let prev_cx = self.crop_cx.unwrap_or(wf / 2.0);
+        let prev_cy = self.crop_cy.unwrap_or(hf / 2.0);
+        let prev_zoom = self.crop_zoom.unwrap_or(1.0);
+        let new_cx = prev_cx * alpha + fcx * (1.0 - alpha);
+        let new_cy = prev_cy * alpha + fcy * (1.0 - alpha);
+        let new_zoom = prev_zoom * alpha + target_zoom * (1.0 - alpha);
+
+        self.crop_cx = Some(new_cx);
+        self.crop_cy = Some(new_cy);
+        self.crop_zoom = Some(new_zoom);
+
+        // Apply zoom around smoothed center.
+        let zoom = new_zoom * (1.0 + (self.level - 1.0).max(0.0) * 0.2).max(1.0);
+        let zoom = zoom.clamp(self.config.min_zoom, self.config.max_zoom);
         if zoom <= 1.0 {
             return Ok(());
         }
         let original = frame.data.clone();
-        let cx = w as f32 / 2.0;
-        let cy = h as f32 / 2.0;
+        let cx = new_cx;
+        let cy = new_cy;
         for y in 0..h {
             for x in 0..w {
                 let sx = ((x as f32 - cx) / zoom + cx).clamp(0.0, (w - 1) as f32);

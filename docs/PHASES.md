@@ -17,8 +17,9 @@ Start/Stop controls driving the path with live effect-level sync. Status: **Comp
 RVM/BiRefNet-style mask (deterministic placeholder) with blur + background
 replace modes, soft edges, and mask exposure. Status: **Complete**.
 
-## Phase 4 — Auto-Framing + Tracking
-Face detection + smoothed crop/zoom. Status: **Pending**.
+## Phase 4 — Auto-Framing + Tracking ✅
+Deterministic face detection (structured for model swap-in) with smoothed
+crop/zoom tracking, padding, and state exposure. Status: **Complete**.
 
 ## Phase 5 — Eye Contact Correction
 Landmark warp, natural/gaze-lock. Status: **Pending**.

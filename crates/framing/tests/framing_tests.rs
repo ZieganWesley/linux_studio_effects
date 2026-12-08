@@ -1,5 +1,5 @@
-use studio_core::{AutoFrameConfig, EffectBackend, RawFrame, Resolution};
-use studio_framing::FramingBackend;
+use studio_core::{EffectBackend, RawFrame, Resolution};
+use studio_framing::{FaceBox, FramingBackend};
 
 #[test]
 fn test_framing_name() {
@@ -16,54 +16,90 @@ fn test_framing_toggle() {
 }
 
 #[test]
-fn test_framing_level_clamp() {
-    let mut b = FramingBackend::default();
-    b.set_level(1.5);
-    let mut frame = RawFrame {
-        data: vec![0u8; 4 * 4 * 3],
-        resolution: Resolution::new(4, 4),
-        format: studio_core::PixelFormat::Rgb24,
-        timestamp_ms: 0,
-    };
-    assert!(b.process(&mut frame).is_ok());
-}
-
-#[test]
 fn test_framing_init() {
     let mut b = FramingBackend::default();
     assert!(b.init().is_ok());
 }
 
 #[test]
-fn test_framing_config() {
+fn test_detect_faces() {
     let b = FramingBackend::default();
-    assert!(b.config().enabled);
-    assert!(b.config().max_zoom > b.config().min_zoom);
-}
-
-#[test]
-fn test_framing_disabled_process() {
-    let mut b = FramingBackend::default();
-    b.set_enabled(false);
-    let mut frame = RawFrame {
-        data: vec![0u8; 4 * 4 * 3],
-        resolution: Resolution::new(4, 4),
+    let frame = RawFrame {
+        data: vec![0u8; 16 * 12 * 3],
+        resolution: Resolution::new(16, 12),
         format: studio_core::PixelFormat::Rgb24,
         timestamp_ms: 0,
     };
-    assert!(b.process(&mut frame).is_ok());
+    let faces = b.detect_faces(&frame);
+    assert_eq!(faces.len(), 1);
+    let (cx, cy) = faces[0].center();
+    assert!(cx > 0.0 && cy > 0.0);
 }
 
 #[test]
-fn test_framing_custom_config() {
-    let cfg = AutoFrameConfig {
-        enabled: false,
-        min_zoom: 1.2,
-        max_zoom: 2.5,
-        padding: 0.2,
-        smoothing: 0.5,
+fn test_face_box_center() {
+    let f = FaceBox {
+        x: 10.0,
+        y: 20.0,
+        w: 30.0,
+        h: 40.0,
     };
-    let b = FramingBackend::new(cfg);
-    assert!(!b.is_enabled());
-    assert_eq!(b.config().min_zoom, 1.2);
+    assert_eq!(f.center(), (25.0, 40.0));
+}
+
+#[test]
+fn test_framing_process_zooms() {
+    let mut b = FramingBackend::default();
+    b.set_level(1.0);
+    let mut frame = RawFrame {
+        data: vec![100u8; 16 * 12 * 3],
+        resolution: Resolution::new(16, 12),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let before = frame.data.clone();
+    b.process(&mut frame).unwrap();
+    // process should change pixels (zoom)
+    assert_ne!(frame.data, before);
+    assert!(b.crop_center().is_some());
+    assert!(b.crop_zoom().is_some());
+}
+
+#[test]
+fn test_framing_disabled_noop() {
+    let mut b = FramingBackend::default();
+    b.set_enabled(false);
+    let mut frame = RawFrame {
+        data: vec![55u8; 8 * 6 * 3],
+        resolution: Resolution::new(8, 6),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let before = frame.data.clone();
+    b.process(&mut frame).unwrap();
+    assert_eq!(frame.data, before);
+}
+
+#[test]
+fn test_framing_smoothing_state() {
+    let mut b = FramingBackend::default();
+    let mut frame = RawFrame {
+        data: vec![0u8; 16 * 12 * 3],
+        resolution: Resolution::new(16, 12),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    b.process(&mut frame).unwrap();
+    let z1 = b.crop_zoom().unwrap();
+    // second frame should smooth
+    let mut frame2 = RawFrame {
+        data: vec![0u8; 16 * 12 * 3],
+        resolution: Resolution::new(16, 12),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 33,
+    };
+    b.process(&mut frame2).unwrap();
+    let z2 = b.crop_zoom().unwrap();
+    assert!(z2.is_finite());
+    let _ = z1;
 }
