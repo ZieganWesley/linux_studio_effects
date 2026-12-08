@@ -40,5 +40,6 @@ overlay text rendering. Status: **Complete**.
 Region select → text extraction → clipboard, with hotkey registration.
 Status: **Complete**.
 
-## Phase 10 — Packaging & Distribution
-deb/rpm/pacman + install script. Status: **Pending**.
+## Phase 10 — Packaging & Distribution ✅
+install script, desktop entry, deb/rpm/pacman packaging files, Makefile
+package target. Status: **Complete**.

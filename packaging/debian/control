@@ -1,0 +1,13 @@
+Source: studio-effects
+Section: video
+Priority: optional
+Maintainer: Studio Effects <dev@studio-effects.local>
+Build-Depends: debhelper-compat (= 13), cargo, rustc
+Standards-Version: 4.6.0
+
+Package: studio-effects
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, pipewire, v4l2loopback-dkms
+Description: Live camera and mic effects for video calls
+ Studio Effects provides live camera upscaling, portrait blur, auto-framing,
+ eye contact correction, mic denoise, auto captions, and OCR.

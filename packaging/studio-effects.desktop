@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Studio Effects
+Comment=Live camera and mic effects for video calls
+Exec=studio-effects
+Icon=studio-effects
+Terminal=false
+Categories=AudioVideo;Video;

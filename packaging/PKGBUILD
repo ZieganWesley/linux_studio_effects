@@ -1,0 +1,21 @@
+# Maintainer: Studio Effects <dev@studio-effects.local>
+pkgname=studio-effects
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Live camera and mic effects for video calls"
+arch=('x86_64')
+url="https://github.com/studio-effects/studio-effects"
+license=('MIT')
+depends=('pipewire' 'v4l2loopback-dkms')
+makedepends=('rust' 'cargo')
+source=()
+sha256sums=()
+
+build() {
+    cargo build --release -p studio-ui
+}
+
+package() {
+    install -Dm755 "target/release/studio-effects" "$pkgdir/usr/bin/studio-effects"
+    install -Dm644 "packaging/studio-effects.desktop" "$pkgdir/usr/share/applications/studio-effects.desktop"
+}
