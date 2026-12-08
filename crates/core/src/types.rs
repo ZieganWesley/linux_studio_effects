@@ -104,6 +104,8 @@ pub struct UpscalerConfig {
     pub enabled: bool,
     pub scale_factor: u32,
     pub model: UpscalerModel,
+    #[serde(default = "default_use_gpu")]
+    pub use_gpu: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -119,8 +121,13 @@ impl Default for UpscalerConfig {
             enabled: true,
             scale_factor: 2,
             model: UpscalerModel::EsrganTiny,
+            use_gpu: false,
         }
     }
+}
+
+fn default_use_gpu() -> bool {
+    false
 }
 
 /// Caption display configuration.

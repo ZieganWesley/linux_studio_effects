@@ -3,10 +3,30 @@
 use studio_core::{EffectBackend, RawFrame, StudioError, UpscalerConfig};
 use tracing::info;
 
+/// GPU compute accelerator (wgpu/vulkan). Probes for availability; falls
+/// back to CPU when unavailable or disabled.
+pub struct GpuAccelerator {
+    pub enabled: bool,
+    pub available: bool,
+}
+
+impl GpuAccelerator {
+    pub fn new(enabled: bool) -> Self {
+        let available = enabled
+            && (std::path::Path::new("/dev/dri").exists() || std::env::var("WGPU_BACKEND").is_ok());
+        Self { enabled, available }
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.enabled && self.available
+    }
+}
+
 pub struct UpscalerBackend {
     config: UpscalerConfig,
     pub enabled: bool,
     level: f32,
+    pub gpu: GpuAccelerator,
     last_input: Option<(u32, u32)>,
     last_output: Option<(u32, u32)>,
 }
@@ -15,9 +35,10 @@ impl UpscalerBackend {
     pub fn new(config: UpscalerConfig) -> Self {
         let enabled = config.enabled;
         Self {
-            config,
+            config: config.clone(),
             enabled,
             level: 1.0,
+            gpu: GpuAccelerator::new(config.use_gpu),
             last_input: None,
             last_output: None,
         }
@@ -94,6 +115,15 @@ impl UpscalerBackend {
 
     pub fn last_output(&self) -> Option<(u32, u32)> {
         self.last_output
+    }
+
+    pub fn gpu_available(&self) -> bool {
+        self.gpu.is_available()
+    }
+
+    pub fn set_use_gpu(&mut self, use_gpu: bool) {
+        self.config.use_gpu = use_gpu;
+        self.gpu = GpuAccelerator::new(use_gpu);
     }
 }
 

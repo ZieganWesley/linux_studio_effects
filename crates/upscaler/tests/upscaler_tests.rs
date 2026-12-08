@@ -60,6 +60,7 @@ fn test_upscaler_custom_config() {
         enabled: false,
         scale_factor: 4,
         model: UpscalerModel::Fsrcnn,
+        use_gpu: false,
     };
     let b = UpscalerBackend::new(cfg);
     assert!(!b.is_enabled());
@@ -93,6 +94,7 @@ fn test_upscale_scale_factor_4() {
         enabled: true,
         scale_factor: 4,
         model: UpscalerModel::Fsrcnn,
+        use_gpu: false,
     };
     let mut b = UpscalerBackend::new(cfg);
     let frame = RawFrame {
@@ -141,6 +143,7 @@ fn test_upscale_scale_1_identity() {
         enabled: true,
         scale_factor: 1,
         model: UpscalerModel::EsrganTiny,
+        use_gpu: false,
     };
     let mut b = UpscalerBackend::new(cfg);
     b.set_level(0.0);
@@ -153,4 +156,15 @@ fn test_upscale_scale_1_identity() {
     };
     let out = b.upscale(&frame);
     assert_eq!(out.data, data);
+}
+
+#[test]
+fn test_upscaler_gpu_fallback() {
+    let b = studio_upscaler::UpscalerBackend::default();
+    // GPU disabled by default; should report unavailable.
+    assert!(!b.gpu_available());
+    let mut b = studio_upscaler::UpscalerBackend::default();
+    b.set_use_gpu(true);
+    // Either available or not, but must not panic.
+    let _ = b.gpu_available();
 }
