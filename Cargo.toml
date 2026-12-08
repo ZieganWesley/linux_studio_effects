@@ -27,7 +27,6 @@ studio-eyecontact = { path = "crates/eyecontact" }
 studio-upscaler = { path = "crates/upscaler" }
 studio-audio = { path = "crates/audio" }
 studio-captions = { path = "crates/captions" }
-studio-ocr = { path = "crates/ocr" }
 
 # UI
 eframe = "0.29"

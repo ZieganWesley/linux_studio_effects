@@ -105,15 +105,11 @@ impl DynamicPipeWireBackend {
         use std::sync::Mutex;
         use std::time::Duration;
 
-        // Re-open the library for symbol resolution.
-        let lib = unsafe { libloading::Library::new("libpipewire-0.3.so.0") }
-            .or_else(|_| unsafe { libloading::Library::new("libpipewire-0.3.so") });
-        let lib = match lib {
-            Ok(l) => l,
-            Err(_) => return Vec::new(),
+        // Reuse the cached library instead of reopening/leaking on every call.
+        let lib = match self._library.as_ref() {
+            Some(l) => l,
+            None => return Vec::new(),
         };
-        // Leak the library so symbol references are 'static and usable across threads.
-        let lib: &'static libloading::Library = Box::leak(Box::new(lib));
 
         type PwInit = unsafe extern "C" fn(std::os::raw::c_int, *mut *mut c_char);
         type PwMainLoopNew = unsafe extern "C" fn(*const c_void) -> *mut c_void;
@@ -278,7 +274,9 @@ impl DynamicPipeWireBackend {
 
         // Run the main loop briefly, then quit from another thread.
         let ml = main_loop as usize;
-        let quit_fn = pw_main_loop_quit;
+        // Extract a raw, 'static function pointer so it can be called from
+        // another thread without borrowing the library.
+        let quit_fn: unsafe extern "C" fn(*mut c_void) = *pw_main_loop_quit;
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
             unsafe { quit_fn(ml as *mut c_void) };
