@@ -88,3 +88,18 @@ fn test_quality_controller_adapt() {
     assert!(qc.recommended_scale() <= before);
     assert!(qc.drop_count > 0);
 }
+
+#[test]
+fn test_config_profiles() {
+    let mut cfg = AppConfig::default();
+    cfg.effect_levels.portrait_blur = 0.42;
+    cfg.save_profile("test_profile_xyz").unwrap();
+    assert!(AppConfig::list_profiles().contains(&"test_profile_xyz".to_string()));
+    let loaded = AppConfig::load_profile("test_profile_xyz").unwrap();
+    assert!((loaded.effect_levels.portrait_blur - 0.42).abs() < 1e-6);
+    // cleanup
+    let _ = std::fs::remove_file(format!(
+        "{}/test_profile_xyz.toml",
+        AppConfig::profiles_dir()
+    ));
+}

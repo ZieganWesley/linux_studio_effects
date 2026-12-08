@@ -269,6 +269,39 @@ impl AppConfig {
         std::fs::write(path, contents).map_err(|e| StudioError::Config(e.to_string()))
     }
 
+    pub fn profiles_dir() -> String {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        format!("{}/.config/studio-effects/profiles", home)
+    }
+
+    pub fn save_profile(&self, name: &str) -> Result<(), StudioError> {
+        let dir = Self::profiles_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| StudioError::Config(e.to_string()))?;
+        let path = format!("{}/{}.toml", dir, name);
+        self.save(&path)
+    }
+
+    pub fn load_profile(name: &str) -> Result<Self, StudioError> {
+        let path = format!("{}/{}.toml", Self::profiles_dir(), name);
+        Self::load(&path)
+    }
+
+    pub fn list_profiles() -> Vec<String> {
+        let dir = Self::profiles_dir();
+        let mut out = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                if let Some(name) = e.path().file_stem().and_then(|s| s.to_str()) {
+                    if e.path().extension().and_then(|x| x.to_str()) == Some("toml") {
+                        out.push(name.to_string());
+                    }
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
     pub fn default_path() -> String {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         format!("{}/.config/studio-effects/config.toml", home)
