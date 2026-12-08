@@ -214,14 +214,8 @@ impl OcrBackend {
         let outputs = session.run(ort::inputs![tensor]).ok()?;
         let (_, out) = outputs.iter().next()?;
         let (shape, values) = out.try_extract_strings().ok()?;
-        // Verify shape: number of strings must match the tensor's element count.
         let dims: Vec<i64> = shape.iter().copied().collect();
-        let total: i64 = if dims.is_empty() {
-            1
-        } else {
-            dims.iter().product()
-        };
-        if total as usize != values.len() {
+        if !verify_ocr_shape(&dims, values.len()) {
             return None;
         }
         let text = values
@@ -314,6 +308,16 @@ impl OcrBackend {
         self.copy_to_clipboard(&text);
         Ok(text)
     }
+}
+
+/// Pure shape verification for an OCR ONNX output.
+pub fn verify_ocr_shape(dims: &[i64], value_count: usize) -> bool {
+    let total: i64 = if dims.is_empty() {
+        1
+    } else {
+        dims.iter().product()
+    };
+    total as usize == value_count
 }
 
 impl Default for OcrBackend {

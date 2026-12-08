@@ -146,3 +146,16 @@ fn test_eyecontact_try_ort_eyes_none_without_session() {
     assert!(b.try_ort_eyes(&frame).is_none());
     assert!(!b.has_ort_session());
 }
+
+#[test]
+fn test_verify_eyes_shape_accepts_valid() {
+    assert!(studio_eyecontact::verify_eyes_shape(4, Some(4)));
+    assert!(studio_eyecontact::verify_eyes_shape(4, Some(1)));
+    assert!(studio_eyecontact::verify_eyes_shape(8, None));
+}
+
+#[test]
+fn test_verify_eyes_shape_rejects_invalid() {
+    assert!(!studio_eyecontact::verify_eyes_shape(3, Some(4)));
+    assert!(!studio_eyecontact::verify_eyes_shape(4, Some(2)));
+}

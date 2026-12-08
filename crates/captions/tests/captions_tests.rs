@@ -145,3 +145,15 @@ fn test_captions_try_ort_transcribe_none_without_session() {
     assert!(b.try_ort_transcribe(&samples, 0).is_none());
     assert!(!b.has_ort_session());
 }
+
+#[test]
+fn test_verify_caption_shape_accepts_valid() {
+    assert!(studio_captions::verify_caption_shape(&[2, 3], 6));
+    assert!(studio_captions::verify_caption_shape(&[], 1));
+}
+
+#[test]
+fn test_verify_caption_shape_rejects_invalid() {
+    assert!(!studio_captions::verify_caption_shape(&[2, 3], 5));
+    assert!(!studio_captions::verify_caption_shape(&[2, 3], 7));
+}

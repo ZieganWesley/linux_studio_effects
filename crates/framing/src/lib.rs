@@ -102,24 +102,13 @@ impl FramingBackend {
         if values.is_empty() {
             return None;
         }
-        // Verify output shape: element count must be a multiple of a box stride
-        // (4/5/6) and any trailing dimension must agree with that stride.
-        let stride = if values.len() % 6 == 0 {
-            6
-        } else if values.len() % 5 == 0 {
-            5
-        } else if values.len() % 4 == 0 {
-            4
-        } else {
-            return None;
-        };
         let dims: Vec<i64> = shape.iter().copied().collect();
-        if dims.len() >= 2 {
-            let last = dims[dims.len() - 1] as usize;
-            if last != stride && last != 1 {
-                return None;
-            }
-        }
+        let last = if dims.len() >= 2 {
+            Some(dims[dims.len() - 1] as usize)
+        } else {
+            None
+        };
+        let stride = verify_faces_shape(values.len(), last)?;
         let mut faces = Vec::new();
         for chunk in values.chunks(stride) {
             if chunk.len() < 4 {
@@ -204,6 +193,30 @@ impl FramingBackend {
     pub fn crop_zoom(&self) -> Option<f32> {
         self.crop_zoom
     }
+}
+
+/// Pure shape verification for a framing ONNX output. Returns `Some(stride)`
+/// when the value count is a multiple of a box stride (4/5/6) and any trailing
+/// dimension agrees with that stride.
+pub fn verify_faces_shape(value_count: usize, last_dim: Option<usize>) -> Option<usize> {
+    if value_count == 0 {
+        return None;
+    }
+    let stride = if value_count.is_multiple_of(6) {
+        6
+    } else if value_count.is_multiple_of(5) {
+        5
+    } else if value_count.is_multiple_of(4) {
+        4
+    } else {
+        return None;
+    };
+    if let Some(last) = last_dim {
+        if last != stride && last != 1 {
+            return None;
+        }
+    }
+    Some(stride)
 }
 
 impl Default for FramingBackend {

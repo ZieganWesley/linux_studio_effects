@@ -58,14 +58,8 @@ impl CaptionsBackend {
         let outputs = session.run(ort::inputs![tensor]).ok()?;
         let (_, out) = outputs.iter().next()?;
         let (shape, values) = out.try_extract_strings().ok()?;
-        // Verify shape: number of strings must match the tensor's element count.
         let dims: Vec<i64> = shape.iter().copied().collect();
-        let total: i64 = if dims.is_empty() {
-            1
-        } else {
-            dims.iter().product()
-        };
-        if total as usize != values.len() {
+        if !verify_caption_shape(&dims, values.len()) {
             return None;
         }
         let text = values
@@ -188,6 +182,16 @@ impl CaptionsBackend {
     pub fn set_position(&mut self, pos: CaptionPosition) {
         self.config.overlay_position = pos;
     }
+}
+
+/// Pure shape verification for a captions ONNX output.
+pub fn verify_caption_shape(dims: &[i64], value_count: usize) -> bool {
+    let total: i64 = if dims.is_empty() {
+        1
+    } else {
+        dims.iter().product()
+    };
+    total as usize == value_count
 }
 
 impl Default for CaptionsBackend {

@@ -125,3 +125,18 @@ fn test_framing_try_ort_faces_none_without_session() {
     assert!(b.try_ort_faces(&frame).is_none());
     assert!(!b.has_ort_session());
 }
+
+#[test]
+fn test_verify_faces_shape_accepts_valid() {
+    assert_eq!(studio_framing::verify_faces_shape(12, Some(6)), Some(6));
+    assert_eq!(studio_framing::verify_faces_shape(8, Some(4)), Some(4));
+    assert_eq!(studio_framing::verify_faces_shape(10, Some(5)), Some(5));
+    assert_eq!(studio_framing::verify_faces_shape(12, Some(1)), Some(6));
+}
+
+#[test]
+fn test_verify_faces_shape_rejects_invalid() {
+    assert!(studio_framing::verify_faces_shape(7, Some(6)).is_none());
+    assert!(studio_framing::verify_faces_shape(12, Some(3)).is_none());
+    assert!(studio_framing::verify_faces_shape(0, Some(6)).is_none());
+}

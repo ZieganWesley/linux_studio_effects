@@ -106,18 +106,9 @@ impl SegmentationBackend {
         let outputs = session.run(ort::inputs![tensor]).ok()?;
         let (_, out) = outputs.iter().next()?;
         let (shape, values) = out.try_extract_tensor::<f32>().ok()?;
-        // Verify output shape: total elements must equal h*w and trailing spatial
-        // dims (when present) must match h,w. Reject anything else as unverified.
-        if values.len() != w * h {
-            return None;
-        }
         let dims: Vec<i64> = shape.iter().copied().collect();
-        if dims.len() >= 2 {
-            let sh = dims[dims.len() - 2] as usize;
-            let sw = dims[dims.len() - 1] as usize;
-            if sh != h || sw != w {
-                return None;
-            }
+        if !verify_mask_shape(values.len(), &dims, w, h) {
+            return None;
         }
         Some(values.to_vec())
     }
@@ -188,6 +179,22 @@ impl SegmentationBackend {
             }
         }
     }
+}
+
+/// Pure shape verification for a segmentation ONNX output. Returns true only
+/// when the value count equals `w*h` and any trailing spatial dims match.
+pub fn verify_mask_shape(value_count: usize, dims: &[i64], w: usize, h: usize) -> bool {
+    if value_count != w * h {
+        return false;
+    }
+    if dims.len() >= 2 {
+        let sh = dims[dims.len() - 2] as usize;
+        let sw = dims[dims.len() - 1] as usize;
+        if sh != h || sw != w {
+            return false;
+        }
+    }
+    true
 }
 
 impl Default for SegmentationBackend {

@@ -135,3 +135,21 @@ fn test_segmentation_try_ort_mask_none_without_session() {
     assert!(b.try_ort_mask(&frame).is_none());
     assert!(!b.has_ort_session());
 }
+
+#[test]
+fn test_verify_mask_shape_accepts_valid() {
+    assert!(studio_segmentation::verify_mask_shape(16, &[1, 4, 4], 4, 4));
+    assert!(studio_segmentation::verify_mask_shape(16, &[], 4, 4));
+}
+
+#[test]
+fn test_verify_mask_shape_rejects_wrong_count() {
+    assert!(!studio_segmentation::verify_mask_shape(15, &[1, 4, 4], 4, 4));
+    assert!(!studio_segmentation::verify_mask_shape(0, &[1, 4, 4], 4, 4));
+}
+
+#[test]
+fn test_verify_mask_shape_rejects_wrong_spatial() {
+    assert!(!studio_segmentation::verify_mask_shape(16, &[1, 2, 8], 4, 4));
+    assert!(!studio_segmentation::verify_mask_shape(16, &[1, 4, 2], 4, 4));
+}

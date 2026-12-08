@@ -116,17 +116,14 @@ impl EyeContactBackend {
         let outputs = session.run(ort::inputs![tensor]).ok()?;
         let (_, out) = outputs.iter().next()?;
         let (shape, values) = out.try_extract_tensor::<f32>().ok()?;
-        // Verify output shape: need at least 4 values (left/right eye centers).
-        if values.len() < 4 {
-            return None;
-        }
-        // If a trailing dimension is present, it must be >= 4 or flattened (1).
         let dims: Vec<i64> = shape.iter().copied().collect();
-        if dims.len() >= 2 {
-            let last = dims[dims.len() - 1] as usize;
-            if last != 1 && last < 4 {
-                return None;
-            }
+        let last = if dims.len() >= 2 {
+            Some(dims[dims.len() - 1] as usize)
+        } else {
+            None
+        };
+        if !verify_eyes_shape(values.len(), last) {
+            return None;
         }
         let (lx, ly, rx, ry) = (values[0], values[1], values[2], values[3]);
         let (lx, ly, rx, ry) = if lx <= 1.0 && ly <= 1.0 && rx <= 1.0 && ry <= 1.0 {
@@ -222,6 +219,19 @@ impl EyeContactBackend {
             EyeContactMode::Off => 0.0,
         }
     }
+}
+
+/// Pure shape verification for an eye-contact ONNX output.
+pub fn verify_eyes_shape(value_count: usize, last_dim: Option<usize>) -> bool {
+    if value_count < 4 {
+        return false;
+    }
+    if let Some(last) = last_dim {
+        if last != 1 && last < 4 {
+            return false;
+        }
+    }
+    true
 }
 
 impl Default for EyeContactBackend {
