@@ -950,8 +950,8 @@ impl DynamicPipeWireBackend {
             u32,
             u32,
             u32,
-            *const c_void,
-            *mut c_void,
+            *const *const std::os::raw::c_void,
+            u32,
         ) -> std::os::raw::c_int;
         type PwStreamDequeueBuffer =
             unsafe extern "C" fn(*mut c_void) -> *mut c_void;
@@ -1022,8 +1022,48 @@ impl DynamicPipeWireBackend {
             )));
         }
 
-        // Connect the stream for capture (direction 1 = INPUT in PipeWire).
-        let _ = unsafe { pw_stream_connect(stream, 1, 0, 0, std::ptr::null(), std::ptr::null_mut()) };
+        // Build a minimal SPA format pod for video/raw (mediaType=video, mediaSubtype=raw).
+        let mut pod: Vec<u8> = Vec::with_capacity(56);
+        // spa_pod header: size, type (SPA_TYPE_Object = 15)
+        pod.extend_from_slice(&48u32.to_le_bytes());
+        pod.extend_from_slice(&15u32.to_le_bytes());
+        // spa_pod_object_body: object_type (SPA_TYPE_OBJECT_Format = 0x40003), id (SPA_PARAM_EnumFormat = 3)
+        pod.extend_from_slice(&0x00040003u32.to_le_bytes());
+        pod.extend_from_slice(&3u32.to_le_bytes());
+        // prop mediaType: key=1, flags=0, pod(type=Id=3, size=4), value=SPA_MEDIA_TYPE_video=2
+        pod.extend_from_slice(&1u32.to_le_bytes()); // key
+        pod.extend_from_slice(&0u32.to_le_bytes()); // flags
+        pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
+        pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
+        pod.extend_from_slice(&2u32.to_le_bytes()); // value video
+        // prop mediaSubtype: key=2, flags=0, pod(type=Id, size=4), value=SPA_MEDIA_SUBTYPE_raw=1
+        pod.extend_from_slice(&2u32.to_le_bytes()); // key
+        pod.extend_from_slice(&0u32.to_le_bytes()); // flags
+        pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
+        pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
+        pod.extend_from_slice(&1u32.to_le_bytes()); // value raw
+        // pad to 8-byte alignment (56 already aligned)
+        while !pod.len().is_multiple_of(8) {
+            pod.push(0);
+        }
+
+        let pod_ptr = pod.as_ptr();
+        let params: [*const std::os::raw::c_void; 1] = [pod_ptr as *const std::os::raw::c_void];
+        let params_ptr = params.as_ptr();
+
+        // Connect the stream for capture: direction INPUT=0, target PW_ID_ANY, flags AUTOCONNECT|MAP_BUFFERS.
+        let flags: u32 = (1 << 0) | (1 << 2);
+        let _ = unsafe {
+            pw_stream_connect(
+                stream,
+                0,
+                0xffffffff,
+                flags,
+                params_ptr,
+                1,
+            )
+        };
+        let _ = pod_ptr; // keep pod alive
 
         // Shared capture buffer.
         let captured: Mutex<Option<Vec<u8>>> = Mutex::new(None);
