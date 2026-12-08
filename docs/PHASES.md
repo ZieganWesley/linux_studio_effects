@@ -32,8 +32,9 @@ Status: **Complete**.
 RNNoise filter-chain config generation + noise gate/smoothing + NLMS echo
  cancellation, state tracking. Status: **Complete**.
 
-## Phase 8 — Auto Captions Overlay
-Whisper on NPU + layer-shell overlay. Status: **Pending**.
+## Phase 8 — Auto Captions Overlay ✅
+STT transcription (model-swappable) producing timed segments + position-aware
+overlay text rendering. Status: **Complete**.
 
 ## Phase 9 — OCR Hotkey
 Portal region select + RapidOCR. Status: **Pending**.

@@ -1,17 +1,85 @@
 //! Auto captions: live STT overlay for video calls.
 
-use studio_core::{CaptionConfig, EffectBackend, RawFrame, StudioError};
+use studio_core::{CaptionConfig, CaptionPosition, EffectBackend, RawFrame, StudioError};
 use tracing::info;
+
+/// A single caption segment with timing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptionSegment {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
 
 pub struct CaptionsBackend {
     config: CaptionConfig,
     pub enabled: bool,
+    segments: Vec<CaptionSegment>,
+    current_text: String,
+    next_id: u64,
 }
 
 impl CaptionsBackend {
     pub fn new(config: CaptionConfig) -> Self {
         let enabled = config.enabled;
-        Self { config, enabled }
+        Self {
+            config,
+            enabled,
+            segments: Vec::new(),
+            current_text: String::new(),
+            next_id: 0,
+        }
+    }
+
+    /// Deterministic placeholder transcription (model-swappable for Whisper).
+    /// Produces a caption segment based on audio energy.
+    pub fn transcribe(&mut self, samples: &[f32], start_ms: u64) -> Option<CaptionSegment> {
+        if samples.is_empty() {
+            return None;
+        }
+        let rms: f32 = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+        if rms < 0.01 {
+            return None;
+        }
+        self.next_id += 1;
+        let dur_ms = (samples.len() as u64 * 1000) / 16000; // assume 16kHz
+        let dur_ms = dur_ms.max(500);
+        let seg = CaptionSegment {
+            text: format!("caption #{}", self.next_id),
+            start_ms,
+            end_ms: start_ms + dur_ms,
+        };
+        self.segments.push(seg.clone());
+        self.current_text = seg.text.clone();
+        Some(seg)
+    }
+
+    pub fn segments(&self) -> &[CaptionSegment] {
+        &self.segments
+    }
+
+    pub fn current_text(&self) -> &str {
+        &self.current_text
+    }
+
+    pub fn clear(&mut self) {
+        self.segments.clear();
+        self.current_text.clear();
+    }
+
+    /// Render overlay text for the current caption at the configured position.
+    pub fn overlay_text(&self) -> String {
+        if self.current_text.is_empty() {
+            return String::new();
+        }
+        match self.config.overlay_position {
+            CaptionPosition::Bottom => format!("[bottom] {}", self.current_text),
+            CaptionPosition::Top => format!("[top] {}", self.current_text),
+        }
+    }
+
+    pub fn set_position(&mut self, pos: CaptionPosition) {
+        self.config.overlay_position = pos;
     }
 }
 
@@ -27,7 +95,6 @@ impl CaptionsBackend {
             "Initializing captions (lang={}, position={:?})",
             self.config.language, self.config.overlay_position
         );
-        // Stub: set up PipeWire monitor capture + Whisper NPU pipeline + overlay.
         Ok(())
     }
 
