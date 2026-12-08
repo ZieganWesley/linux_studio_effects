@@ -103,3 +103,18 @@ fn test_config_profiles() {
         AppConfig::profiles_dir()
     ));
 }
+
+#[test]
+fn test_crash_dump_write() {
+    let path = write_crash_dump("test crash").unwrap();
+    assert!(std::path::Path::new(&path).exists());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn test_export_diagnostics() {
+    let dest = "/tmp/diag_test.txt";
+    export_diagnostics(dest).unwrap();
+    assert!(std::path::Path::new(dest).exists());
+    let _ = std::fs::remove_file(dest);
+}
