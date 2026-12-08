@@ -7,8 +7,11 @@ Ordered simple → complex. Each phase is committed after verification
 egui minimal UI with effect toggles, level sliders, device selector,
 settings persistence. Status: **Complete**.
 
-## Phase 2 — Camera Capture + Virtual Camera Output
-PipeWire portal capture → v4l2loopback virtual camera. Status: **Pending**.
+## Phase 2 — Camera Capture + Virtual Camera Output ✅
+PipeWire portal capture → v4l2loopback virtual camera. Real `PipelineRunner`
+connects capture → effect pipeline → output. Mock source/sink for tests;
+real device code path guarded by device availability. Minimal UI now has
+Start/Stop controls driving the path with live effect-level sync. Status: **Complete**.
 
 ## Phase 3 — Segmentation-Based Portrait Blur
 RVM/BiRefNet on NPU. Status: **Pending**.

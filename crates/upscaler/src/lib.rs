@@ -43,9 +43,29 @@ impl EffectBackend for UpscalerBackend {
         if !self.enabled || self.level <= 0.0 {
             return Ok(());
         }
-        // Stub: run ESRGAN-tiny/FSRCNN ONNX model on NPU, upscale frame.
-        // Output resolution changes; caller must handle buffer resize.
-        let _ = frame;
+        // Deterministic placeholder: unsharp-mask sharpening scaled by level.
+        let w = frame.resolution.width as usize;
+        let h = frame.resolution.height as usize;
+        if w < 3 || h < 3 {
+            return Ok(());
+        }
+        let original = frame.data.clone();
+        let amount = self.level;
+        for y in 1..(h - 1) {
+            for x in 1..(w - 1) {
+                for c in 0..3usize {
+                    let idx = (y * w + x) * 3 + c;
+                    let center = original[idx] as f32;
+                    let up = original[((y - 1) * w + x) * 3 + c] as f32;
+                    let down = original[((y + 1) * w + x) * 3 + c] as f32;
+                    let left = original[(y * w + (x - 1)) * 3 + c] as f32;
+                    let right = original[(y * w + (x + 1)) * 3 + c] as f32;
+                    let laplacian = 4.0 * center - (up + down + left + right);
+                    let val = center + amount * laplacian;
+                    frame.data[idx] = val.clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
         Ok(())
     }
 

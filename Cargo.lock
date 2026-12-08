@@ -2907,6 +2907,7 @@ dependencies = [
  "serde",
  "studio-audio",
  "studio-captions",
+ "studio-capture",
  "studio-core",
  "studio-eyecontact",
  "studio-framing",

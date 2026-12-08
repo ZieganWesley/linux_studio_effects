@@ -1,7 +1,8 @@
 use eframe::egui;
 use studio_audio::AudioDenoiseBackend;
 use studio_captions::CaptionsBackend;
-use studio_core::{AppConfig, DevicePreference, EyeContactMode};
+use studio_capture::{create_capture, PipelineRunner, V4l2LoopbackOutput};
+use studio_core::{AppConfig, DevicePreference, EyeContactMode, Pipeline, PipelineStage};
 use studio_eyecontact::EyeContactBackend;
 use studio_framing::FramingBackend;
 use studio_ocr::OcrBackend;
@@ -16,7 +17,7 @@ fn main() -> eframe::Result<()> {
     let config = AppConfig::default();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([420.0, 640.0])
+            .with_inner_size([420.0, 700.0])
             .with_title("Studio Effects"),
         ..Default::default()
     };
@@ -37,6 +38,10 @@ struct StudioApp {
     audio: AudioDenoiseBackend,
     captions: CaptionsBackend,
     ocr: OcrBackend,
+    running: bool,
+    status: String,
+    frames_processed: u64,
+    runner: Option<PipelineRunner>,
 }
 
 impl StudioApp {
@@ -50,6 +55,10 @@ impl StudioApp {
             audio: AudioDenoiseBackend::default(),
             captions: CaptionsBackend::default(),
             ocr: OcrBackend::default(),
+            running: false,
+            status: "Stopped".to_string(),
+            frames_processed: 0,
+            runner: None,
         }
     }
 
@@ -62,10 +71,114 @@ impl StudioApp {
             tracing::error!("Failed to save config: {}", e);
         }
     }
+
+    fn build_pipeline(&self) -> Pipeline {
+        let mut pipeline = Pipeline::new();
+        pipeline.add_stage(PipelineStage::new(Box::new(SegmentationBackend::default())));
+        pipeline.add_stage(PipelineStage::new(Box::new(FramingBackend::default())));
+        pipeline.add_stage(PipelineStage::new(Box::new(EyeContactBackend::default())));
+        pipeline.add_stage(PipelineStage::new(Box::new(UpscalerBackend::default())));
+        pipeline
+    }
+
+    fn sync_pipeline_levels(&mut self) {
+        if let Some(runner) = &mut self.runner {
+            let pipeline = runner.pipeline_mut();
+            // Stage order: segmentation, framing, eyecontact, upscaler
+            if let Some(s) = pipeline.stages.get_mut(0) {
+                s.enabled = self.segmentation.enabled;
+                s.level = self.config.effect_levels.portrait_blur;
+            }
+            if let Some(s) = pipeline.stages.get_mut(1) {
+                s.enabled = self.framing.enabled;
+                s.level = self.config.effect_levels.auto_frame;
+            }
+            if let Some(s) = pipeline.stages.get_mut(2) {
+                s.enabled = self.eye_contact.mode() != EyeContactMode::Off;
+                s.level = self.config.effect_levels.eye_contact;
+            }
+            if let Some(s) = pipeline.stages.get_mut(3) {
+                s.enabled = self.upscaler.enabled;
+                s.level = self.config.effect_levels.upscale;
+            }
+        }
+    }
+
+    fn start(&mut self) {
+        if self.running {
+            return;
+        }
+        let resolution = studio_core::Resolution::new(1280, 720);
+        let pipeline = self.build_pipeline();
+        // initial sync
+        // (levels applied in sync_pipeline_levels after runner creation)
+        let capture = create_capture(true);
+        let output: Box<dyn studio_core::OutputBackend> = Box::new(V4l2LoopbackOutput::default());
+        let mut runner = PipelineRunner::new(capture, pipeline, output);
+        match runner.init(resolution) {
+            Ok(()) => {
+                self.sync_pipeline_levels_with(&mut runner);
+                runner.set_running(true);
+                self.runner = Some(runner);
+                self.running = true;
+                self.status = "Running".to_string();
+                self.frames_processed = 0;
+            }
+            Err(e) => {
+                self.status = format!("Start failed: {}", e);
+            }
+        }
+    }
+
+    fn sync_pipeline_levels_with(&self, runner: &mut PipelineRunner) {
+        let pipeline = runner.pipeline_mut();
+        if let Some(s) = pipeline.stages.get_mut(0) {
+            s.enabled = self.segmentation.enabled;
+            s.level = self.config.effect_levels.portrait_blur;
+        }
+        if let Some(s) = pipeline.stages.get_mut(1) {
+            s.enabled = self.framing.enabled;
+            s.level = self.config.effect_levels.auto_frame;
+        }
+        if let Some(s) = pipeline.stages.get_mut(2) {
+            s.enabled = self.eye_contact.mode() != EyeContactMode::Off;
+            s.level = self.config.effect_levels.eye_contact;
+        }
+        if let Some(s) = pipeline.stages.get_mut(3) {
+            s.enabled = self.upscaler.enabled;
+            s.level = self.config.effect_levels.upscale;
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(runner) = &mut self.runner {
+            runner.release();
+        }
+        self.runner = None;
+        self.running = false;
+        self.status = "Stopped".to_string();
+    }
 }
 
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Drive the pipeline one frame per UI tick while running.
+        if self.running {
+            self.sync_pipeline_levels();
+            if let Some(runner) = &mut self.runner {
+                match runner.step() {
+                    Ok(()) => {
+                        self.frames_processed += 1;
+                        self.status = format!("Running ({} frames)", self.frames_processed);
+                    }
+                    Err(e) => {
+                        self.status = format!("Error: {}", e);
+                        self.stop();
+                    }
+                }
+            }
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Studio Effects");
             ui.separator();
@@ -212,6 +325,21 @@ impl eframe::App for StudioApp {
 
             ui.separator();
 
+            // Pipeline control
+            ui.label("Pipeline");
+            ui.horizontal(|ui| {
+                if !self.running {
+                    if ui.button("Start").clicked() {
+                        self.start();
+                    }
+                } else if ui.button("Stop").clicked() {
+                    self.stop();
+                }
+                ui.label(&self.status);
+            });
+
+            ui.separator();
+
             // Save button
             if ui.button("Save Settings").clicked() {
                 self.save_config();
@@ -223,5 +351,10 @@ impl eframe::App for StudioApp {
                     .weak(),
             );
         });
+
+        // Request repaint while running to keep driving frames.
+        if self.running {
+            ctx.request_repaint();
+        }
     }
 }

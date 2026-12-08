@@ -36,3 +36,11 @@ One code path for GNOME/KDE/wlroots. Restore tokens skip the permission dialog.
 
 Per effect: NPU → iGPU → CPU. Selected at runtime by probing available
 ONNX Runtime execution providers (OpenVINO EP for Intel, VitisAI EP for AMD).
+
+## Phase 2 — Capture → Output Path
+
+`PipelineRunner` (in `studio-capture`) wires `CaptureBackend` → `Pipeline` →
+`OutputBackend`. Real backends probe `/dev/video*` and gracefully no-op when
+absent; `MockCapture`/`MockOutput` enable deterministic tests without devices.
+Effect `process()` bodies perform deterministic placeholder transforms
+(blur, zoom, gaze-shift, sharpen, audio gate) structured for model swap-in.

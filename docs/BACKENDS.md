@@ -12,7 +12,7 @@
 
 | Crate | Trait | Key Types |
 |---|---|---|
-| studio-capture | `CaptureBackend` | `PipeWireCapture`, `V4l2Capture` |
+| studio-capture | `CaptureBackend`, `OutputBackend` | `PipeWireCapture`, `V4l2Capture`, `V4l2LoopbackOutput`, `MockCapture`, `MockOutput`, `PipelineRunner` |
 | studio-segmentation | `EffectBackend` | `SegmentationBackend` |
 | studio-framing | `EffectBackend` | `FramingBackend` |
 | studio-eyecontact | `EffectBackend` | `EyeContactBackend` |

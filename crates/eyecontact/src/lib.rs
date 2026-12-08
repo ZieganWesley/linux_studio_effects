@@ -40,8 +40,26 @@ impl EffectBackend for EyeContactBackend {
         if !self.enabled || self.level <= 0.0 || self.mode == EyeContactMode::Off {
             return Ok(());
         }
-        // Stub: detect face landmarks, warp eye region toward camera.
-        let _ = frame;
+        // Deterministic placeholder: shift the upper-middle band (eye region)
+        // horizontally toward center by an amount scaled by level.
+        let w = frame.resolution.width as usize;
+        let h = frame.resolution.height as usize;
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let shift = (self.level * (w as f32 * 0.05)) as isize;
+        let y_start = h / 3;
+        let y_end = h / 2;
+        let original = frame.data.clone();
+        for y in y_start..y_end {
+            for x in 0..w {
+                let nx = (x as isize - shift).clamp(0, (w - 1) as isize) as usize;
+                let idx = (y * w + x) * 3;
+                let src = (y * w + nx) * 3;
+                frame.data[idx..idx + 3].copy_from_slice(&original[src..src + 3]);
+            }
+        }
+        let _ = self.mode;
         Ok(())
     }
 

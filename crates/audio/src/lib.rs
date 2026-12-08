@@ -39,8 +39,26 @@ impl AudioBackend for AudioDenoiseBackend {
         if !self.enabled {
             return Ok(());
         }
-        // Stub: apply RNNoise denoising to samples.
-        let _ = samples;
+        // Deterministic placeholder: noise gate + simple moving-average smoothing.
+        let threshold = self.config.vad_threshold;
+        let mut prev = 0.0f32;
+        for s in samples.iter_mut() {
+            let mag = s.abs();
+            if mag < threshold * 0.1 {
+                *s = 0.0; // gate
+            } else {
+                // smoothing
+                let v = *s;
+                *s = prev * 0.3 + v * 0.7;
+                prev = *s;
+            }
+        }
+        if self.config.echo_cancel {
+            // Simple attenuation pass (placeholder for AEC).
+            for s in samples.iter_mut() {
+                *s *= 0.95;
+            }
+        }
         Ok(())
     }
 

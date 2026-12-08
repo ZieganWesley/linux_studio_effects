@@ -20,6 +20,7 @@ license = "MIT"
 [workspace.dependencies]
 # Internal crates
 studio-core = { path = "crates/core" }
+studio-capture = { path = "crates/capture" }
 studio-segmentation = { path = "crates/segmentation" }
 studio-framing = { path = "crates/framing" }
 studio-eyecontact = { path = "crates/eyecontact" }
