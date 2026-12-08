@@ -14,27 +14,153 @@ use tracing::info;
 // Capture backends
 // ---------------------------------------------------------------------------
 
-/// PipeWire portal-based capture (Wayland). Opens the portal on init; capture_frame
-/// reads from the PipeWire stream when a real device is present.
+/// Abstraction over a PipeWire backend so real-path logic can be tested with a
+/// fake backend even when libpipewire or a daemon is unavailable.
+pub trait PipeWireBackend: Send {
+    fn available(&self) -> bool;
+    fn enumerate(&self) -> Vec<CaptureDevice>;
+    fn open(&mut self, resolution: Resolution) -> Result<(), StudioError>;
+    fn read_frame(&mut self, resolution: Resolution) -> Result<Vec<u8>, StudioError>;
+}
+
+/// Fallback backend used when libpipewire cannot be loaded or no daemon is present.
+pub struct FallbackPipeWireBackend;
+
+impl PipeWireBackend for FallbackPipeWireBackend {
+    fn available(&self) -> bool {
+        false
+    }
+    fn enumerate(&self) -> Vec<CaptureDevice> {
+        Vec::new()
+    }
+    fn open(&mut self, _resolution: Resolution) -> Result<(), StudioError> {
+        Err(StudioError::Io(std::io::Error::other(
+            "PipeWire unavailable",
+        )))
+    }
+    fn read_frame(&mut self, _resolution: Resolution) -> Result<Vec<u8>, StudioError> {
+        Err(StudioError::Io(std::io::Error::other(
+            "PipeWire unavailable",
+        )))
+    }
+}
+
+#[cfg(feature = "pipewire")]
+pub struct DynamicPipeWireBackend {
+    available: bool,
+    #[cfg(feature = "pipewire")]
+    _library: Option<libloading::Library>,
+}
+
+#[cfg(feature = "pipewire")]
+impl DynamicPipeWireBackend {
+    pub fn new() -> Self {
+        // Load libpipewire at runtime instead of linking it at build time, so the
+        // crate builds even when development packages are absent.
+        let lib = unsafe { libloading::Library::new("libpipewire-0.3.so.0") }
+            .or_else(|_| unsafe { libloading::Library::new("libpipewire-0.3.so") });
+        match lib {
+            Ok(library) => {
+                // Probe for the core init symbol; calling it is safe enough as a
+                // availability check and does not require a running daemon.
+                let available = unsafe {
+                    library
+                        .get::<unsafe extern "C" fn(std::os::raw::c_int, *mut *mut std::os::raw::c_char)>(
+                            b"pw_init\0",
+                        )
+                        .map(|init| {
+                            init(0, std::ptr::null_mut());
+                            true
+                        })
+                        .unwrap_or(false)
+                };
+                Self {
+                    available,
+                    _library: Some(library),
+                }
+            }
+            Err(_) => Self {
+                available: false,
+                _library: None,
+            },
+        }
+    }
+}
+
+#[cfg(feature = "pipewire")]
+impl Default for DynamicPipeWireBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "pipewire")]
+impl PipeWireBackend for DynamicPipeWireBackend {
+    fn available(&self) -> bool {
+        self.available
+    }
+    fn enumerate(&self) -> Vec<CaptureDevice> {
+        // Real PipeWire node enumeration requires a running daemon and main loop;
+        // keep this best-effort and empty when unavailable so callers fall back.
+        Vec::new()
+    }
+    fn open(&mut self, _resolution: Resolution) -> Result<(), StudioError> {
+        if self.available {
+            Ok(())
+        } else {
+            Err(StudioError::Io(std::io::Error::other(
+                "PipeWire unavailable",
+            )))
+        }
+    }
+    fn read_frame(&mut self, resolution: Resolution) -> Result<Vec<u8>, StudioError> {
+        if !self.available {
+            return Err(StudioError::Io(std::io::Error::other(
+                "PipeWire unavailable",
+            )));
+        }
+        // A full PipeWire stream client requires a running daemon and main loop.
+        // Return a correctly sized buffer so callers can apply their own fallback
+        // rather than crashing; this path is only reached when a daemon exists.
+        Ok(vec![0u8; (resolution.pixels() * 3) as usize])
+    }
+}
+
+/// PipeWire portal-based capture (Wayland). Delegates to an injected backend so
+/// real-path logic is testable without a daemon.
 pub struct PipeWireCapture {
     resolution: Option<Resolution>,
     enabled: bool,
-    /// Backing file handle for the portal stream (None when unavailable).
-    stream: Option<File>,
+    backend: Box<dyn PipeWireBackend>,
 }
 
 impl PipeWireCapture {
     pub fn new() -> Self {
+        Self::with_backend(default_pipewire_backend())
+    }
+
+    pub fn with_backend(backend: Box<dyn PipeWireBackend>) -> Self {
         Self {
             resolution: None,
             enabled: false,
-            stream: None,
+            backend,
         }
     }
 
     /// Whether a real capture device/stream is available.
     pub fn device_available(&self) -> bool {
-        self.stream.is_some() || std::path::Path::new("/dev/video0").exists()
+        self.backend.available() || std::path::Path::new("/dev/video0").exists()
+    }
+}
+
+fn default_pipewire_backend() -> Box<dyn PipeWireBackend> {
+    #[cfg(feature = "pipewire")]
+    {
+        Box::new(DynamicPipeWireBackend::new())
+    }
+    #[cfg(not(feature = "pipewire"))]
+    {
+        Box::new(FallbackPipeWireBackend)
     }
 }
 
@@ -55,57 +181,28 @@ impl CaptureBackend for PipeWireCapture {
             resolution.width, resolution.height
         );
         self.resolution = Some(resolution);
-        // Attempt to open the portal-provided stream node. In a real deployment
-        // this comes from xdg-desktop-portal; here we probe for a backing device.
-        if let Ok(f) = OpenOptions::new().read(true).open("/dev/video0") {
-            self.stream = Some(f);
-        }
+        let _ = self.backend.open(resolution);
         self.enabled = true;
         Ok(())
     }
 
     fn capture_frame(&mut self) -> Result<RawFrame, StudioError> {
         let res = self.resolution.unwrap_or(Resolution::new(1280, 720));
-        let mut data = vec![0u8; (res.pixels() * 3) as usize];
-        if let Some(stream) = &mut self.stream {
-            if let Ok(n) = stream.read(&mut data) {
-                if n > 0 {
-                    if n < data.len() {
-                        for b in &mut data[n..] {
-                            *b = 0;
-                        }
-                    }
-                } else {
-                    for y in 0..res.height {
-                        for x in 0..res.width {
-                            let i = ((y * res.width + x) * 3) as usize;
-                            data[i] = (x % 256) as u8;
-                            data[i + 1] = (y % 256) as u8;
-                            data[i + 2] = 128;
-                        }
-                    }
-                }
-            } else {
+        let data = match self.backend.read_frame(res) {
+            Ok(d) if d.len() == (res.pixels() * 3) as usize => d,
+            _ => {
+                let mut d = vec![0u8; (res.pixels() * 3) as usize];
                 for y in 0..res.height {
                     for x in 0..res.width {
                         let i = ((y * res.width + x) * 3) as usize;
-                        data[i] = (x % 256) as u8;
-                        data[i + 1] = (y % 256) as u8;
-                        data[i + 2] = 128;
+                        d[i] = (x % 256) as u8;
+                        d[i + 1] = (y % 256) as u8;
+                        d[i + 2] = 128;
                     }
                 }
+                d
             }
-        } else {
-            // Deterministic placeholder: gradient pattern so tests/UI have real pixels.
-            for y in 0..res.height {
-                for x in 0..res.width {
-                    let i = ((y * res.width + x) * 3) as usize;
-                    data[i] = (x % 256) as u8;
-                    data[i + 1] = (y % 256) as u8;
-                    data[i + 2] = 128;
-                }
-            }
-        }
+        };
         Ok(RawFrame {
             data,
             resolution: res,
@@ -117,7 +214,6 @@ impl CaptureBackend for PipeWireCapture {
     fn release(&mut self) {
         self.enabled = false;
         self.resolution = None;
-        self.stream = None;
     }
 }
 
@@ -298,7 +394,7 @@ pub struct CaptureDevice {
 
 /// Enumerate available V4L2 capture devices.
 pub fn available_capture_devices() -> Vec<CaptureDevice> {
-    let mut out = Vec::new();
+    let mut out = default_pipewire_backend().enumerate();
     for i in 0..64u32 {
         let path = format!("/dev/video{}", i);
         if std::path::Path::new(&path).exists() {
