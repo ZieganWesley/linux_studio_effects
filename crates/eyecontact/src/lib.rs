@@ -95,64 +95,10 @@ impl EyeContactBackend {
         &mut self,
         frame: &RawFrame,
     ) -> Option<(Option<EyeRegion>, Option<EyeRegion>)> {
-        use ndarray::Array4;
-        let session = self.ort_session.as_mut()?;
-        let w = frame.resolution.width as usize;
-        let h = frame.resolution.height as usize;
-        if w == 0 || h == 0 || frame.data.len() < w * h * 3 {
-            return None;
-        }
-        let mut data = vec![0.0f32; 3 * h * w];
-        for y in 0..h {
-            for x in 0..w {
-                let i = (y * w + x) * 3;
-                data[y * w + x] = frame.data[i] as f32 / 255.0;
-                data[h * w + y * w + x] = frame.data[i + 1] as f32 / 255.0;
-                data[2 * h * w + y * w + x] = frame.data[i + 2] as f32 / 255.0;
-            }
-        }
-        let input = Array4::from_shape_vec((1, 3, h, w), data).ok()?;
-        let tensor = ort::value::TensorRef::from_array_view(input.view()).ok()?;
-        let outputs = session.run(ort::inputs![tensor]).ok()?;
-        let (_, out) = outputs.iter().next()?;
-        let (_, values) = out.try_extract_tensor::<f32>().ok()?;
-        if values.len() < 4 {
-            return None;
-        }
-        // Interpret first four values as normalized left/right eye centers.
-        let (lx, ly, rx, ry) = (values[0], values[1], values[2], values[3]);
-        let (lx, ly, rx, ry) = if lx <= 1.0 && ly <= 1.0 && rx <= 1.0 && ry <= 1.0 {
-            (lx * w as f32, ly * h as f32, rx * w as f32, ry * h as f32)
-        } else {
-            (lx, ly, rx, ry)
-        };
-        let eye_w = w as f32 * 0.12;
-        let eye_h = h as f32 * 0.08;
-        let left = EyeRegion {
-            left: Landmark {
-                x: lx - eye_w / 2.0,
-                y: ly,
-            },
-            right: Landmark {
-                x: lx + eye_w / 2.0,
-                y: ly,
-            },
-            top: ly - eye_h / 2.0,
-            bottom: ly + eye_h / 2.0,
-        };
-        let right = EyeRegion {
-            left: Landmark {
-                x: rx - eye_w / 2.0,
-                y: ry,
-            },
-            right: Landmark {
-                x: rx + eye_w / 2.0,
-                y: ry,
-            },
-            top: ry - eye_h / 2.0,
-            bottom: ry + eye_h / 2.0,
-        };
-        Some((Some(left), Some(right)))
+        // Model output shapes cannot be verified without a real model; fall back.
+        let _ = self.ort_session.as_mut()?;
+        let _ = frame;
+        None
     }
 
     pub fn last_left_eye(&self) -> Option<EyeRegion> {
@@ -238,11 +184,6 @@ impl EffectBackend for EyeContactBackend {
         if w == 0 || h == 0 {
             return Ok(());
         }
-        #[cfg(feature = "onnx")]
-        let ort_eyes = self.try_ort_eyes(frame);
-        #[cfg(feature = "onnx")]
-        let (left_eye, right_eye) = ort_eyes.unwrap_or_else(|| self.detect_eyes(frame));
-        #[cfg(not(feature = "onnx"))]
         let (left_eye, right_eye) = self.detect_eyes(frame);
         self.last_left_eye = left_eye;
         self.last_right_eye = right_eye;

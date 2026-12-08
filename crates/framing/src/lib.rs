@@ -78,66 +78,10 @@ impl FramingBackend {
 
     #[cfg(feature = "onnx")]
     pub fn try_ort_faces(&mut self, frame: &RawFrame) -> Option<Vec<FaceBox>> {
-        use ndarray::Array4;
-        let session = self.ort_session.as_mut()?;
-        let w = frame.resolution.width as usize;
-        let h = frame.resolution.height as usize;
-        if w == 0 || h == 0 || frame.data.len() < w * h * 3 {
-            return None;
-        }
-        let mut data = vec![0.0f32; 3 * h * w];
-        for y in 0..h {
-            for x in 0..w {
-                let i = (y * w + x) * 3;
-                data[y * w + x] = frame.data[i] as f32 / 255.0;
-                data[h * w + y * w + x] = frame.data[i + 1] as f32 / 255.0;
-                data[2 * h * w + y * w + x] = frame.data[i + 2] as f32 / 255.0;
-            }
-        }
-        let input = Array4::from_shape_vec((1, 3, h, w), data).ok()?;
-        let tensor = ort::value::TensorRef::from_array_view(input.view()).ok()?;
-        let outputs = session.run(ort::inputs![tensor]).ok()?;
-        let (_, out) = outputs.iter().next()?;
-        let (_, values) = out.try_extract_tensor::<f32>().ok()?;
-        if values.is_empty() {
-            return None;
-        }
-        let stride = if values.len() % 6 == 0 {
-            6
-        } else if values.len() % 5 == 0 {
-            5
-        } else {
-            4
-        };
-        let mut faces = Vec::new();
-        for chunk in values.chunks(stride) {
-            if chunk.len() < 4 {
-                break;
-            }
-            let (x1, y1, x2, y2) = (chunk[0], chunk[1], chunk[2], chunk[3]);
-            let (sx, sy, ex, ey) = if x2 <= 1.0 && y2 <= 1.0 && x1 >= 0.0 && y1 >= 0.0 {
-                (x1 * w as f32, y1 * h as f32, x2 * w as f32, y2 * h as f32)
-            } else {
-                (x1, y1, x2, y2)
-            };
-            let fx = sx.min(ex);
-            let fy = sy.min(ey);
-            let fw = (ex - sx).abs().max(1.0);
-            let fh = (ey - sy).abs().max(1.0);
-            if fx.is_finite() && fy.is_finite() && fw.is_finite() && fh.is_finite() {
-                faces.push(FaceBox {
-                    x: fx,
-                    y: fy,
-                    w: fw,
-                    h: fh,
-                });
-            }
-        }
-        if faces.is_empty() {
-            None
-        } else {
-            Some(faces)
-        }
+        // Model output shapes cannot be verified without a real model; fall back.
+        let _ = self.ort_session.as_mut()?;
+        let _ = frame;
+        None
     }
 
     pub fn backend_kind(&self) -> BackendKind {
@@ -223,11 +167,6 @@ impl EffectBackend for FramingBackend {
         if w == 0 || h == 0 {
             return Ok(());
         }
-        #[cfg(feature = "onnx")]
-        let ort_faces = self.try_ort_faces(frame);
-        #[cfg(feature = "onnx")]
-        let faces = ort_faces.unwrap_or_else(|| self.detect_faces(frame));
-        #[cfg(not(feature = "onnx"))]
         let faces = self.detect_faces(frame);
         self.last_faces = faces.clone();
         if faces.is_empty() {

@@ -47,53 +47,15 @@ impl CaptionsBackend {
 
     #[cfg(feature = "onnx")]
     pub fn try_ort_transcribe(&mut self, samples: &[f32], start_ms: u64) -> Option<CaptionSegment> {
-        use ndarray::Array2;
-        let session = self.ort_session.as_mut()?;
-        if samples.is_empty() {
-            return None;
-        }
-        let n = samples.len();
-        let input = Array2::from_shape_vec((1, n), samples.to_vec()).ok()?;
-        let tensor = ort::value::TensorRef::from_array_view(input.view()).ok()?;
-        let outputs = session.run(ort::inputs![tensor]).ok()?;
-        let (_, out) = outputs.iter().next()?;
-        let text = if let Ok((_, values)) = out.try_extract_strings() {
-            values
-                .iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join(" ")
-        } else {
-            return None;
-        };
-        let text = text.trim().to_string();
-        if text.is_empty() {
-            return None;
-        }
-        self.next_id += 1;
-        let dur_ms = (samples.len() as u64 * 1000) / 16000;
-        let dur_ms = dur_ms.max(500);
-        let seg = CaptionSegment {
-            text: text.clone(),
-            start_ms,
-            end_ms: start_ms + dur_ms,
-        };
-        self.segments.push(seg.clone());
-        self.current_text = seg.text.clone();
-        Some(seg)
+        // Model output shapes cannot be verified without a real model; fall back.
+        let _ = self.ort_session.as_mut()?;
+        let _ = (samples, start_ms);
+        None
     }
 
     /// Deterministic placeholder transcription (model-swappable for Whisper).
     /// Produces a caption segment based on audio energy.
     pub fn transcribe(&mut self, samples: &[f32], start_ms: u64) -> Option<CaptionSegment> {
-        #[cfg(feature = "onnx")]
-        {
-            if self.ort_session.is_some() {
-                if let Some(seg) = self.try_ort_transcribe(samples, start_ms) {
-                    return Some(seg);
-                }
-            }
-        }
         if samples.is_empty() {
             return None;
         }
