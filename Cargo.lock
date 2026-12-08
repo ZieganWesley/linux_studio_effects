@@ -2967,7 +2967,6 @@ dependencies = [
 name = "studio-capture"
 version = "0.1.0"
 dependencies = [
- "libloading 0.8.9",
  "studio-core",
  "thiserror 1.0.69",
  "tracing",

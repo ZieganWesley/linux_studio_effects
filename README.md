@@ -59,6 +59,7 @@ make check
 - Linux 6.10+ (Intel ivpu 6.8+, AMD amdxdna 6.10+)
 - Wayland compositor with xdg-desktop-portal
 - PipeWire + WirePlumber
+- Note: real PipeWire registry enumeration/stream capture is not implemented; the capture backend remains a graceful fallback because no PipeWire daemon/libraries are available for end-to-end verification in this environment.
 - v4l2loopback (virtual camera)
 - Rust toolchain (stable)
 
