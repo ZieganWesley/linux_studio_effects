@@ -1,5 +1,6 @@
+use studio_core::EffectBackend;
 use studio_core::OcrConfig;
-use studio_ocr::OcrBackend;
+use studio_ocr::{OcrBackend, OcrRegion};
 
 #[test]
 fn test_ocr_default_disabled() {
@@ -48,9 +49,119 @@ fn test_ocr_config_mut() {
 }
 
 #[test]
+fn test_ocr_region_area() {
+    let r = OcrRegion {
+        x: 0,
+        y: 0,
+        w: 4,
+        h: 4,
+    };
+    assert_eq!(r.area(), 16);
+}
+
+#[test]
 fn test_ocr_extract_text() {
+    let mut b = OcrBackend::default();
+    let frame = vec![100u8; 8 * 8 * 3];
+    let region = OcrRegion {
+        x: 0,
+        y: 0,
+        w: 4,
+        h: 4,
+    };
+    let result = b.extract_text(&frame, region, 8).unwrap();
+    assert!(result.starts_with("OCR:eng:"));
+    assert_eq!(b.last_region(), Some(region));
+    assert_eq!(b.last_text(), result);
+}
+
+#[test]
+fn test_ocr_extract_too_small_frame() {
+    let mut b = OcrBackend::default();
+    let frame = vec![0u8; 4];
+    let region = OcrRegion {
+        x: 0,
+        y: 0,
+        w: 4,
+        h: 4,
+    };
+    assert!(b.extract_text(&frame, region, 8).is_err());
+}
+
+#[test]
+fn test_ocr_zero_width_error() {
+    let mut b = OcrBackend::default();
+    let frame = vec![0u8; 16];
+    let region = OcrRegion {
+        x: 0,
+        y: 0,
+        w: 2,
+        h: 2,
+    };
+    assert!(b.extract_text(&frame, region, 0).is_err());
+}
+
+#[test]
+fn test_ocr_copy_to_clipboard() {
+    let mut b = OcrBackend::default();
+    b.copy_to_clipboard("hello");
+    assert_eq!(b.clipboard_text(), "hello");
+}
+
+#[test]
+fn test_ocr_capture_and_copy() {
+    let mut b = OcrBackend::default();
+    let frame = vec![50u8; 8 * 8 * 3];
+    let region = OcrRegion {
+        x: 1,
+        y: 1,
+        w: 2,
+        h: 2,
+    };
+    let text = b.capture_and_copy(&frame, region, 8).unwrap();
+    assert_eq!(b.clipboard_text(), text);
+    assert!(text.starts_with("OCR:"));
+}
+
+#[test]
+fn test_ocr_register_hotkey() {
+    let mut b = OcrBackend::default();
+    assert!(!b.hotkey_registered());
+    b.register_hotkey("Ctrl+Shift+O").unwrap();
+    assert!(b.hotkey_registered());
+}
+
+#[test]
+fn test_ocr_different_regions_different_text() {
+    let mut b = OcrBackend::default();
+    let mut frame = vec![0u8; 8 * 8 * 3];
+    // make region bright
+    for slot in frame.iter_mut() {
+        *slot = 200;
+    }
+    let r1 = OcrRegion {
+        x: 0,
+        y: 0,
+        w: 2,
+        h: 2,
+    };
+    let t1 = b.extract_text(&frame, r1, 8).unwrap();
+    // darken
+    for slot in frame.iter_mut() {
+        *slot = 10;
+    }
+    let r2 = OcrRegion {
+        x: 0,
+        y: 0,
+        w: 2,
+        h: 2,
+    };
+    let t2 = b.extract_text(&frame, r2, 8).unwrap();
+    assert_ne!(t1, t2);
+}
+
+#[test]
+fn test_ocr_effect_backend_name() {
     let b = OcrBackend::default();
-    let result = b.extract_text(&[0u8; 16], (0, 0, 4, 4));
-    assert!(result.is_ok());
-    assert_eq!(result.unwrap(), "");
+    assert_eq!(b.name(), "ocr");
 }

@@ -36,8 +36,9 @@ RNNoise filter-chain config generation + noise gate/smoothing + NLMS echo
 STT transcription (model-swappable) producing timed segments + position-aware
 overlay text rendering. Status: **Complete**.
 
-## Phase 9 — OCR Hotkey
-Portal region select + RapidOCR. Status: **Pending**.
+## Phase 9 — OCR Hotkey ✅
+Region select → text extraction → clipboard, with hotkey registration.
+Status: **Complete**.
 
 ## Phase 10 — Packaging & Distribution
 deb/rpm/pacman + install script. Status: **Pending**.

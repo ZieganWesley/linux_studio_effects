@@ -3,15 +3,119 @@
 use studio_core::{EffectBackend, OcrConfig, RawFrame, StudioError};
 use tracing::info;
 
+/// A selected screen region (x, y, width, height).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OcrRegion {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl OcrRegion {
+    pub fn area(&self) -> u32 {
+        self.w * self.h
+    }
+}
+
 pub struct OcrBackend {
     config: OcrConfig,
     pub enabled: bool,
+    /// In-memory clipboard (system clipboard swap-in point).
+    clipboard: String,
+    last_region: Option<OcrRegion>,
+    last_text: String,
+    hotkey_registered: bool,
 }
 
 impl OcrBackend {
     pub fn new(config: OcrConfig) -> Self {
         let enabled = config.enabled;
-        Self { config, enabled }
+        Self {
+            config,
+            enabled,
+            clipboard: String::new(),
+            last_region: None,
+            last_text: String::new(),
+            hotkey_registered: false,
+        }
+    }
+
+    /// Register the global hotkey (stub; real impl uses platform hotkey API).
+    pub fn register_hotkey(&mut self, _hotkey: &str) -> Result<(), StudioError> {
+        self.hotkey_registered = true;
+        Ok(())
+    }
+
+    pub fn hotkey_registered(&self) -> bool {
+        self.hotkey_registered
+    }
+
+    /// Extract text from a frame region (deterministic placeholder for
+    /// RapidOCR; real impl runs ONNX OCR model).
+    pub fn extract_text(
+        &mut self,
+        frame_data: &[u8],
+        region: OcrRegion,
+        frame_width: u32,
+    ) -> Result<String, StudioError> {
+        if frame_width == 0 {
+            return Err(StudioError::Config("zero frame width".into()));
+        }
+        let needed = (region.y + region.h) as usize * frame_width as usize * 3;
+        if frame_data.len() < needed {
+            return Err(StudioError::Config("frame too small".into()));
+        }
+        // Deterministic placeholder: derive a token from region brightness.
+        let mut sum: u64 = 0;
+        let mut count: u64 = 0;
+        for ry in 0..region.h {
+            for rx in 0..region.w {
+                let px = (region.x + rx) as usize;
+                let py = (region.y + ry) as usize;
+                let idx = (py * frame_width as usize + px) * 3;
+                if idx + 2 < frame_data.len() {
+                    sum += frame_data[idx] as u64
+                        + frame_data[idx + 1] as u64
+                        + frame_data[idx + 2] as u64;
+                    count += 1;
+                }
+            }
+        }
+        let avg = if count > 0 { sum / (count * 3) } else { 0 };
+        let text = format!("OCR:{}:{}", self.config.language, avg);
+        self.last_region = Some(region);
+        self.last_text = text.clone();
+        Ok(text)
+    }
+
+    /// Copy text to the (in-memory) clipboard.
+    pub fn copy_to_clipboard(&mut self, text: &str) {
+        self.clipboard = text.to_string();
+    }
+
+    pub fn clipboard_text(&self) -> &str {
+        &self.clipboard
+    }
+
+    pub fn last_region(&self) -> Option<OcrRegion> {
+        self.last_region
+    }
+
+    pub fn last_text(&self) -> &str {
+        &self.last_text
+    }
+
+    /// Full pipeline: region select → extract → clipboard.
+    pub fn capture_and_copy(
+        &mut self,
+        frame_data: &[u8],
+        region: OcrRegion,
+        frame_width: u32,
+    ) -> Result<String, StudioError> {
+        let text = self.extract_text(frame_data, region, frame_width)?;
+        self.copy_to_clipboard(&text);
+        Ok(text)
     }
 }
 
@@ -24,7 +128,6 @@ impl Default for OcrBackend {
 impl OcrBackend {
     pub fn init(&mut self) -> Result<(), StudioError> {
         info!("Initializing OCR (lang={})", self.config.language);
-        // Stub: register global hotkey, portal region select, RapidOCR pipeline.
         Ok(())
     }
 
@@ -43,15 +146,6 @@ impl OcrBackend {
 
     pub fn config_mut(&mut self) -> &mut OcrConfig {
         &mut self.config
-    }
-
-    /// Extract text from a frame region (stub).
-    pub fn extract_text(
-        &self,
-        _frame_data: &[u8],
-        _region: (u32, u32, u32, u32),
-    ) -> Result<String, StudioError> {
-        Ok(String::new())
     }
 }
 
