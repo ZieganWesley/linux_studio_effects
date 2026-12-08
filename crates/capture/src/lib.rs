@@ -4,7 +4,10 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 
-use studio_core::{AudioBackend, CaptureBackend, EffectBackend, OutputBackend, Pipeline, RawFrame, Resolution, StudioError};
+use studio_core::{
+    AudioBackend, CaptureBackend, EffectBackend, OutputBackend, Pipeline, RawFrame, Resolution,
+    StudioError,
+};
 use tracing::info;
 
 // ---------------------------------------------------------------------------
@@ -401,12 +404,24 @@ impl PipelineRunner {
     }
 
     // alias accessors
-    pub fn audio_backend<'a>(&'a self) -> Option<&'a (dyn AudioBackend + 'static)> { self.audio_ref() }
-    pub fn audio_backend_mut<'a>(&'a mut self) -> Option<&'a mut (dyn AudioBackend + 'static)> { self.audio_mut() }
-    pub fn captions_backend<'a>(&'a self) -> Option<&'a (dyn EffectBackend + 'static)> { self.captions_ref() }
-    pub fn captions_backend_mut<'a>(&'a mut self) -> Option<&'a mut (dyn EffectBackend + 'static)> { self.captions_mut() }
-    pub fn ocr_backend<'a>(&'a self) -> Option<&'a (dyn EffectBackend + 'static)> { self.ocr_ref() }
-    pub fn ocr_backend_mut<'a>(&'a mut self) -> Option<&'a mut (dyn EffectBackend + 'static)> { self.ocr_mut() }
+    pub fn audio_backend<'a>(&'a self) -> Option<&'a (dyn AudioBackend + 'static)> {
+        self.audio_ref()
+    }
+    pub fn audio_backend_mut<'a>(&'a mut self) -> Option<&'a mut (dyn AudioBackend + 'static)> {
+        self.audio_mut()
+    }
+    pub fn captions_backend<'a>(&'a self) -> Option<&'a (dyn EffectBackend + 'static)> {
+        self.captions_ref()
+    }
+    pub fn captions_backend_mut<'a>(&'a mut self) -> Option<&'a mut (dyn EffectBackend + 'static)> {
+        self.captions_mut()
+    }
+    pub fn ocr_backend<'a>(&'a self) -> Option<&'a (dyn EffectBackend + 'static)> {
+        self.ocr_ref()
+    }
+    pub fn ocr_backend_mut<'a>(&'a mut self) -> Option<&'a mut (dyn EffectBackend + 'static)> {
+        self.ocr_mut()
+    }
 
     pub fn init(&mut self, resolution: Resolution) -> Result<(), StudioError> {
         self.capture.init(resolution)?;
