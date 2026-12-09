@@ -264,7 +264,7 @@ impl EffectBackend for EyeContactBackend {
         }
         let w = frame.resolution.width as usize;
         let h = frame.resolution.height as usize;
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || frame.data.len() < w * h * 3 {
             return Ok(());
         }
         #[cfg(feature = "onnx")]
@@ -291,10 +291,16 @@ impl EffectBackend for EyeContactBackend {
             let y_end = (eye.bottom as usize).min(h);
             let x_start = (eye.left.x as usize).min(w);
             let x_end = (eye.right.x as usize).min(w);
+            let box_w = (x_end.saturating_sub(x_start)).max(1) as f32;
+            let box_h = (y_end.saturating_sub(y_start)).max(1) as f32;
             for y in y_start..y_end {
+                let vy = (y - y_start) as f32 / box_h;
+                let fy = (vy * std::f32::consts::PI).sin().clamp(0.0, 1.0);
                 for x in x_start..x_end {
+                    let vx = (x - x_start) as f32 / box_w;
+                    let fx = (vx * std::f32::consts::PI).sin().clamp(0.0, 1.0);
+                    let feather = fx * fy;
                     let nx = (x as isize - shift_px).clamp(0, (w - 1) as isize) as usize;
-                    // gaze-lock also nudges vertically toward center slightly
                     let ny = if self.mode == EyeContactMode::GazeLock {
                         (y as isize - (strength * 2.0) as isize).clamp(0, (h - 1) as isize) as usize
                     } else {
@@ -302,7 +308,11 @@ impl EffectBackend for EyeContactBackend {
                     };
                     let idx = (y * w + x) * 3;
                     let src = (ny * w + nx) * 3;
-                    frame.data[idx..idx + 3].copy_from_slice(&original[src..src + 3]);
+                    for c in 0..3 {
+                        let orig_v = original[idx + c] as f32;
+                        let new_v = original[src + c] as f32;
+                        frame.data[idx + c] = (orig_v * (1.0 - feather) + new_v * feather).clamp(0.0, 255.0) as u8;
+                    }
                 }
             }
         }

@@ -1,31 +1,51 @@
 [package]
 name = "studio-ui"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight Wayland-native Studio Effects UI crate (Iced 0.14 + tiny-skia + ksni) wired to Linux Studio Effects backends"
+license = "MIT OR Apache-2.0"
 
-[features]
-default = []
-bench = []
+[lib]
+name = "studio_ui"
+path = "src/lib.rs"
 
 [[bin]]
 name = "studio-effects"
 path = "src/main.rs"
 
+[[example]]
+name = "standalone"
+path = "examples/standalone.rs"
+
 [dependencies]
+# Linux Studio Effects backend crates
 studio-core = { workspace = true }
 studio-capture = { workspace = true }
-studio-segmentation = { workspace = true }
-studio-framing = { workspace = true }
-studio-eyecontact = { workspace = true }
-studio-upscaler = { workspace = true }
+studio-segmentation = { workspace = true, features = ["onnx"] }
+studio-framing = { workspace = true, features = ["onnx"] }
+studio-eyecontact = { workspace = true, features = ["onnx"] }
+studio-upscaler = { workspace = true, features = ["gpu", "onnx"] }
 studio-audio = { workspace = true }
-studio-captions = { workspace = true }
+studio-captions = { workspace = true, features = ["onnx"] }
 
-eframe = { workspace = true }
-egui = { workspace = true }
-
+# Pure-Rust GUI using Iced 0.14 tiny-skia (fixes 0.13 scroll damage/alignment artifacts & Wayland fractional scaling)
+iced = { version = "0.14", default-features = false, features = [
+    "tiny-skia",
+    "wayland",
+    "tokio",
+    "image",
+    "canvas",
+    "advanced",
+] }
+# Pure-Rust Wayland StatusNotifierItem tray icon
+ksni = "0.3"
+# Pure-Rust D-Bus for XDG Desktop Portal native theme, scaling & notifications
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["sync", "time", "rt-multi-thread"] }
 serde = { workspace = true }
 toml = { workspace = true }
+dirs = "6"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+# Pure-Rust zip archive for diagnostics / issue reporting
+zip = { version = "2", default-features = false, features = ["deflate"] }

@@ -264,8 +264,12 @@ impl UpscalerBackend {
             }
         }
         let mut out_data = vec![0u8; ow * oh * 3];
-        for i in 0..(ow * oh * 3) {
-            out_data[i] = (values[i].clamp(0.0, 1.0) * 255.0) as u8;
+        let plane = ow * oh;
+        for p in 0..plane {
+            let di = p * 3;
+            out_data[di] = (values[p].clamp(0.0, 1.0) * 255.0) as u8;
+            out_data[di + 1] = (values[plane + p].clamp(0.0, 1.0) * 255.0) as u8;
+            out_data[di + 2] = (values[2 * plane + p].clamp(0.0, 1.0) * 255.0) as u8;
         }
         Some(RawFrame {
             data: out_data,

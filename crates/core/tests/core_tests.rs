@@ -66,12 +66,6 @@ fn test_caption_config_default() {
 }
 
 #[test]
-fn test_ocr_config_default() {
-    let cfg = OcrConfig::default();
-    assert!(!cfg.enabled);
-}
-
-#[test]
 fn test_eye_contact_mode_default() {
     assert_eq!(EyeContactMode::default(), EyeContactMode::Off);
 }

@@ -177,22 +177,6 @@ impl Default for CaptionConfig {
     }
 }
 
-/// OCR configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OcrConfig {
-    pub enabled: bool,
-    pub language: String,
-}
-
-impl Default for OcrConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            language: "eng".to_string(),
-        }
-    }
-}
-
 /// Audio denoise configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioDenoiseConfig {
@@ -279,7 +263,6 @@ pub struct AppConfig {
     pub eye_contact_mode: EyeContactMode,
     pub upscaler: UpscalerConfig,
     pub captions: CaptionConfig,
-    pub ocr: OcrConfig,
     #[serde(default)]
     pub video_preview: bool,
     pub audio_denoise: AudioDenoiseConfig,
@@ -313,7 +296,6 @@ impl Default for AppConfig {
             eye_contact_mode: EyeContactMode::default(),
             upscaler: UpscalerConfig::default(),
             captions: CaptionConfig::default(),
-            ocr: OcrConfig::default(),
             video_preview: false,
             audio_denoise: AudioDenoiseConfig::default(),
             model_dir: default_model_dir(),

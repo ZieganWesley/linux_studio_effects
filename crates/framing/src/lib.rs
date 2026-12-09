@@ -249,7 +249,7 @@ impl EffectBackend for FramingBackend {
         }
         let w = frame.resolution.width as usize;
         let h = frame.resolution.height as usize;
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || frame.data.len() < w * h * 3 {
             return Ok(());
         }
         #[cfg(feature = "onnx")]
@@ -286,8 +286,7 @@ impl EffectBackend for FramingBackend {
         self.crop_zoom = Some(new_zoom);
 
         // Apply zoom around smoothed center.
-        let zoom = new_zoom * (1.0 + (self.level - 1.0).max(0.0) * 0.2).max(1.0);
-        let zoom = zoom.clamp(self.config.min_zoom, self.config.max_zoom);
+        let zoom = (1.0 + (new_zoom - 1.0) * self.level).clamp(self.config.min_zoom, self.config.max_zoom);
         if zoom <= 1.0 {
             return Ok(());
         }

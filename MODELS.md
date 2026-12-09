@@ -1,7 +1,7 @@
 # Required ONNX Model Files
 
 The studio effect crates load an ONNX model only when `model_path` is set
-in their config (`UpscalerConfig`, `OcrConfig`, etc.) and the `onnx`
+in their config (`UpscalerConfig`, `CaptionConfig`, etc.) and the `onnx`
 feature is enabled. Without a model, each crate runs its deterministic CPU
 fallback, so the app works without any model files.
 
@@ -48,13 +48,6 @@ NCHW `f32` in `[0, 1]`.
 - Input: `[1, N]` f32 PCM at 16 kHz.
 - Output: string tensor tokens joined with spaces.
 - Used in: `CaptionBackend::transcribe` -> `try_ort_transcribe`.
-
-## studio-ocr
-
-- File: `ocr.onnx`.
-- Input: `[1, 3, H, W]` f32 (cropped region).
-- Output: string tensor tokens joined with spaces.
-- Used in: `OcrBackend::extract_text` -> `try_ort_extract_text`.
 
 ## ONNX Runtime (libonnxruntime)
 

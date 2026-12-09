@@ -72,6 +72,7 @@ pub struct AudioDenoiseBackend {
     last_rms: f32,
     double_talk: bool,
     last_delay_estimate: usize,
+    prev_sample: f32,
     /// Availability of optional pieces.
     pub availability: AudioAvailability,
 }
@@ -93,6 +94,7 @@ impl AudioDenoiseBackend {
             last_rms: 0.0,
             double_talk: false,
             last_delay_estimate: 0,
+            prev_sample: 0.0,
             availability,
         }
     }
@@ -160,23 +162,24 @@ impl AudioDenoiseBackend {
 
     /// Simple RNNoise-like noise gate + smoothing (deterministic placeholder
     /// structured for real RNNoise swap-in).
-    fn denoise(&self, samples: &mut [f32]) {
+    fn denoise(&mut self, samples: &mut [f32]) {
         if !self.availability.rnnoise {
             return;
         }
         let threshold = self.config.vad_threshold;
         let level = self.config.level.clamp(0.0, 1.0);
-        let mut prev = 0.0f32;
         for s in samples.iter_mut() {
-            let mag = s.abs();
-            if mag < threshold * 0.05 {
-                *s = 0.0;
+            let raw = *s;
+            let mag = raw.abs();
+            let denoised = if mag < threshold * 0.05 {
+                self.prev_sample *= 0.5;
+                0.0
             } else {
-                let v = *s;
-                *s = prev * 0.2 + v * 0.8;
-                prev = *s;
-            }
-            *s *= level;
+                let smoothed = self.prev_sample * 0.2 + raw * 0.8;
+                self.prev_sample = smoothed;
+                smoothed
+            };
+            *s = raw * (1.0 - level) + denoised * level;
         }
     }
 
