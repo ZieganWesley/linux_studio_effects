@@ -1,0 +1,209 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  cleanup:
+    name: Remove previous workflow runs
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Delete previous runs of this workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # gh run list has no --page flag; --limit makes gh paginate internally.
+          # Loop passes so repos with more than --limit runs are fully cleared.
+          while true; do
+            ids=$(gh run list --workflow "${{ github.workflow }}" --limit 1000 -R "${{ github.repository }}" --json databaseId -q '.[].databaseId' || true)
+            to_delete=""
+            count=0
+            for id in $ids; do
+              # Preserve the current run.
+              if [ "$id" != "${{ github.run_id }}" ]; then
+                to_delete="$to_delete $id"
+                count=$((count + 1))
+              fi
+            done
+            if [ "$count" -eq 0 ]; then
+              break
+            fi
+            echo "Collected run IDs to delete: $to_delete"
+            deleted=0
+            for id in $to_delete; do
+              http_code=$(curl -s -o /tmp/delete_body.txt -w "%{http_code}" -X DELETE \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${{ github.repository }}/actions/runs/${id}")
+              if [ "$http_code" = "204" ]; then
+                echo "Deleted run $id"
+                deleted=1
+              else
+                echo "FAILED to delete run $id (HTTP $http_code)" >&2
+                cat /tmp/delete_body.txt >&2 || true
+              fi
+            done
+            if [ "$deleted" -eq 0 ]; then
+              break
+            fi
+          done
+
+  lint:
+    name: Lint & Static Analysis
+    runs-on: ubuntu-latest
+    needs: cleanup
+    if: ${{ needs.cleanup.result == 'success' || needs.cleanup.result == 'failure' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Rust Format Check
+        run: |
+          ulimit -v 2343750
+          cargo fmt --all --check
+
+      - name: Clippy
+        run: |
+          ulimit -v 2343750
+          cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    name: Cargo Test
+    needs: cleanup
+    if: ${{ needs.cleanup.result == 'success' || needs.cleanup.result == 'failure' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Tests
+        run: |
+          # Keep the test process inside the 2.3 GB virtual-memory ceiling.
+          ulimit -v 2343750
+          cargo test --workspace
+
+  audit:
+    name: Security Audit
+    needs: cleanup
+    if: ${{ needs.cleanup.result == 'success' || needs.cleanup.result == 'failure' }}
+    runs-on: ubuntu-latest
+    # The RustSec advisory database changes over time; do not block the build
+    # on a newly published advisory for an unrelated dependency.
+    continue-on-error: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Cargo Audit
+        run: cargo audit
+
+  performance:
+    name: Performance Profile
+    needs: cleanup
+    if: ${{ needs.cleanup.result == 'success' || needs.cleanup.result == 'failure' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Benchmark
+        run: |
+          ulimit -v 2343750
+          cargo run --release -p studio-ui -- --bench | tee bench-report.txt
+
+      - name: Benchmark Summary
+        if: always()
+        run: |
+          {
+            echo "## End-to-end latency benchmark"
+            echo ""
+            if [ -f bench-report.txt ]; then
+              echo '```'
+              cat bench-report.txt
+              echo '```'
+            else
+              echo "No benchmark output produced."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Benchmark Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-report
+          path: bench-report.txt
+          if-no-files-found: warn

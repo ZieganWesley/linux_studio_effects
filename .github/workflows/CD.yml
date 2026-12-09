@@ -1,0 +1,184 @@
+name: CD
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types:
+      - completed
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cd-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build Release Packages
+    if: |
+      (
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        !startsWith(github.event.workflow_run.head_commit.message || '', 'chore(release):')
+      ) || (
+        github.event_name == 'workflow_dispatch'
+      ) || (
+        github.event_name == 'push' &&
+        startsWith(github.ref, 'refs/tags/v')
+      )
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # Use only the trusted pushed-tag / default-branch commit. Do NOT
+          # check out github.event.workflow_run.head_sha here: this job runs
+          # with contents:write and an event-provided SHA would execute
+          # untrusted code in a privileged context (CWE-829).
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Sync checkout to latest main
+        if: github.event_name == 'workflow_run'
+        run: |
+          git fetch origin main
+          if git merge-base --is-ancestor HEAD origin/main; then
+            git reset --hard origin/main
+            echo "Synced checkout to origin/main: $(git rev-parse --short HEAD)"
+          else
+            echo "Checked-out commit is not an ancestor of origin/main; keeping it."
+          fi
+
+      - name: Install Linux Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build packages
+        run: |
+          bash packaging/build-packages.sh
+
+      - name: Verify binary
+        run: |
+          test -x target/packages/studio-effects
+          file target/packages/studio-effects
+          ls -lah target/packages
+
+      - name: Determine release version
+        id: version
+        run: |
+          VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not read workspace version from Cargo.toml"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Releasing version $VERSION"
+
+      - name: Assemble release notes
+        run: |
+          {
+            echo "# Studio Effects v${{ steps.version.outputs.version }}"
+            echo
+            echo "Linux release binary for the Studio Effects virtual camera."
+            echo
+            echo "## Assets"
+            echo
+            echo "| File | Size | SHA256 |"
+            echo "|------|------|--------|"
+            SHA=$(sha256sum target/packages/studio-effects | awk '{print $1}')
+            SIZE=$(du -h target/packages/studio-effects | cut -f1)
+            echo "| studio-effects | $SIZE | \`$SHA\` |"
+          } > target/packages/RELEASE_NOTES.md
+          cat target/packages/RELEASE_NOTES.md
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-effects-packages
+          path: target/packages/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: |
+      (
+        github.event_name == 'push' &&
+        startsWith(github.ref, 'refs/tags/v')
+      ) || (
+        github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/main'
+      ) || (
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main'
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: studio-effects-packages
+          path: dist
+
+      - name: Determine release version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          fi
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not determine release version"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "studio-effects v${VERSION}" \
+              --notes-file dist/RELEASE_NOTES.md
+            gh release upload "$TAG" dist/studio-effects dist/SHA256SUMS dist/update-channel.json --clobber
+          else
+            gh release create "$TAG" \
+              dist/studio-effects dist/SHA256SUMS dist/update-channel.json \
+              --title "studio-effects v${VERSION}" \
+              --notes-file dist/RELEASE_NOTES.md
+          fi
