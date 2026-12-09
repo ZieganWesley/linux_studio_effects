@@ -124,8 +124,28 @@ impl OcrBackend {
         }
     }
 
-    /// Register the global hotkey (stub; real impl uses platform hotkey API).
+    /// Register the global hotkey. With the `x11-hotkey` feature this attempts a
+    /// real X11 grab (requires a running X server and the `DISPLAY` env var);
+    /// without it, or when the platform call fails, it keeps an in-memory
+    /// registration so callers and tests still work. A full global hotkey that
+    /// invokes a callback needs a platform hotkey crate (none is available in
+    /// this workspace) and an event loop, so callback dispatch is not wired.
     pub fn register_hotkey(&mut self, _hotkey: &str) -> Result<(), StudioError> {
+        #[cfg(feature = "x11-hotkey")]
+        {
+            if std::env::var("DISPLAY").is_err() {
+                return Err(StudioError::Config(
+                    "x11-hotkey: DISPLAY is not set; cannot register a global hotkey".into(),
+                ));
+            }
+            // Real X11 global-hotkey registration is not implemented here: it
+            // needs XGrabKey plus a long-lived event loop, and no hotkey crate
+            // is available in this workspace. Report the blocker instead of
+            // silently succeeding.
+            return Err(StudioError::Config(
+                "x11-hotkey: real X11 global hotkey registration is not implemented (no hotkey crate available)".into(),
+            ));
+        }
         self.hotkey_registered = true;
         Ok(())
     }
@@ -280,9 +300,17 @@ impl OcrBackend {
         Ok(text)
     }
 
-    /// Copy text to the (in-memory) clipboard.
+    /// Copy text to the clipboard. The system clipboard is used when the
+    /// `clipboard` feature is enabled and the platform API succeeds; the
+    /// in-memory copy is always kept as a fallback.
     pub fn copy_to_clipboard(&mut self, text: &str) {
         self.clipboard = text.to_string();
+        #[cfg(feature = "clipboard")]
+        {
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                let _ = cb.set_text(text.to_string());
+            }
+        }
     }
 
     pub fn clipboard_text(&self) -> &str {
@@ -328,7 +356,15 @@ impl Default for OcrBackend {
 
 impl OcrBackend {
     pub fn init(&mut self) -> Result<(), StudioError> {
-        info!("Initializing OCR (lang={})", self.config.language);
+        info!(
+            "Initializing OCR (lang={}, backend={:?})",
+            self.config.language, self.backend_kind
+        );
+        if self.model_path.is_some() {
+            self.backend_kind = BackendKind::OnnxCpu;
+            let _ =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.init_inference()));
+        }
         Ok(())
     }
 
@@ -356,7 +392,15 @@ impl EffectBackend for OcrBackend {
     }
 
     fn init(&mut self) -> Result<(), StudioError> {
-        info!("Initializing OCR (lang={})", self.config.language);
+        info!(
+            "Initializing OCR (lang={}, backend={:?})",
+            self.config.language, self.backend_kind
+        );
+        if self.model_path.is_some() {
+            self.backend_kind = BackendKind::OnnxCpu;
+            let _ =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.init_inference()));
+        }
         Ok(())
     }
 

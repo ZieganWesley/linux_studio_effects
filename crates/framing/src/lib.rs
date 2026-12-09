@@ -232,9 +232,14 @@ impl EffectBackend for FramingBackend {
 
     fn init(&mut self) -> Result<(), StudioError> {
         info!(
-            "Initializing framing backend (min_zoom={}, max_zoom={}, padding={}, smoothing={})",
-            self.config.min_zoom, self.config.max_zoom, self.config.padding, self.config.smoothing
+            "Initializing framing backend (backend={:?})",
+            self.backend_kind
         );
+        if self.model_path.is_some() {
+            self.backend_kind = BackendKind::OnnxCpu;
+            let _ =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.init_inference()));
+        }
         Ok(())
     }
 

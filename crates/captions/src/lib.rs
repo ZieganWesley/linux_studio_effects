@@ -203,9 +203,14 @@ impl Default for CaptionsBackend {
 impl CaptionsBackend {
     pub fn init(&mut self) -> Result<(), StudioError> {
         info!(
-            "Initializing captions (lang={}, position={:?})",
-            self.config.language, self.config.overlay_position
+            "Initializing captions (lang={}, position={:?}, backend={:?})",
+            self.config.language, self.config.overlay_position, self.backend_kind
         );
+        if self.model_path.is_some() {
+            self.backend_kind = BackendKind::OnnxCpu;
+            let _ =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.init_inference()));
+        }
         Ok(())
     }
 
@@ -234,9 +239,14 @@ impl EffectBackend for CaptionsBackend {
 
     fn init(&mut self) -> Result<(), StudioError> {
         info!(
-            "Initializing captions (lang={}, position={:?})",
-            self.config.language, self.config.overlay_position
+            "Initializing captions (lang={}, position={:?}, backend={:?})",
+            self.config.language, self.config.overlay_position, self.backend_kind
         );
+        if self.model_path.is_some() {
+            self.backend_kind = BackendKind::OnnxCpu;
+            let _ =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.init_inference()));
+        }
         Ok(())
     }
 

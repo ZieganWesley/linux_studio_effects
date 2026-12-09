@@ -12,4 +12,10 @@ pipewire = ["dep:libloading"]
 studio-core = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+libc = { workspace = true }
 libloading = { version = "0.8", optional = true }
+[dev-dependencies]
+studio-segmentation = { workspace = true }
+studio-framing = { workspace = true }
+studio-eyecontact = { workspace = true }
+studio-upscaler = { workspace = true }

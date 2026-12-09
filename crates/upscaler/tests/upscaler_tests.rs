@@ -168,3 +168,40 @@ fn test_upscaler_gpu_fallback() {
     // Either available or not, but must not panic.
     let _ = b.gpu_available();
 }
+
+#[test]
+fn test_upscaler_backend_kind_fallback() {
+    use studio_core::BackendKind;
+    let mut b = studio_upscaler::UpscalerBackend::default();
+    b.set_backend_kind(BackendKind::OnnxNpu);
+    assert_eq!(b.init_inference().unwrap(), BackendKind::Placeholder);
+    assert!(b.device_availability().cpu);
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_upscaler_init_loads_session() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model.onnx");
+    let mut b = studio_upscaler::UpscalerBackend::default();
+    b.set_model_path(Some(path.to_string()));
+    b.init();
+    assert!(b.has_ort_session());
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+#[ignore = "requires libonnxruntime (set ORT_DYLIB_PATH)"]
+fn test_onnx_path_runs() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model.onnx");
+    let mut b = studio_upscaler::UpscalerBackend::default();
+    b.set_model_path(Some(path.to_string()));
+    b.init();
+    assert!(b.has_ort_session());
+    let frame = studio_core::RawFrame {
+        data: vec![0u8; 4 * 4 * 3],
+        resolution: studio_core::Resolution::new(4, 4),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let _ = b.upscale(&frame);
+}

@@ -172,3 +172,26 @@ fn test_captions_try_ort_transcribe_loaded_session() {
     let r = b.try_ort_transcribe(&samples, 0);
     assert!(r.is_some());
 }
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_captions_init_loads_session() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model.onnx");
+    let mut b = CaptionsBackend::default();
+    b.set_model_path(Some(path.to_string()));
+    b.init();
+    assert!(b.has_ort_session());
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+#[ignore = "requires libonnxruntime (set ORT_DYLIB_PATH)"]
+fn test_onnx_path_runs() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model.onnx");
+    let mut b = studio_captions::CaptionsBackend::default();
+    b.set_model_path(Some(path.to_string()));
+    b.init();
+    assert!(b.has_ort_session());
+    let samples = vec![0.0f32; 16];
+    let _ = b.transcribe(&samples, 0);
+}

@@ -7,6 +7,8 @@ license.workspace = true
 [features]
 default = []
 gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+onnx = ["dep:ort", "dep:ndarray"]
+npu = ["onnx"]
 
 [dependencies]
 studio-core = { workspace = true }
@@ -15,3 +17,5 @@ tracing = { workspace = true }
 wgpu = { version = "22", optional = true }
 pollster = { version = "0.3", optional = true }
 bytemuck = { version = "1", optional = true, features = ["derive"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-31"], optional = true }
+ndarray = { version = "0.17", optional = true }

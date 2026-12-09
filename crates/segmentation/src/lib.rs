@@ -213,6 +213,11 @@ impl EffectBackend for SegmentationBackend {
             "Initializing segmentation backend with model: {} (mode={:?}, backend={:?})",
             self.model_name, self.mode, self.backend_kind
         );
+        if self.model_path.is_some() {
+            self.backend_kind = BackendKind::OnnxCpu;
+            let _ =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.init_inference()));
+        }
         Ok(())
     }
 
