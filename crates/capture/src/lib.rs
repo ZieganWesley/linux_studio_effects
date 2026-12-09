@@ -446,36 +446,37 @@ impl CaptureBackend for PipeWireCapture {
                 if pf == 23 {
                     // NV12 -> RGB24 conversion.
                     let stride = self.backend.last_stride().unwrap_or(res.width as usize);
-                    let converted = nv12_to_rgb(&buf, res.width as usize, res.height as usize, stride);
+                    let converted =
+                        nv12_to_rgb(&buf, res.width as usize, res.height as usize, stride);
                     let n = converted.len().min(data.len());
                     data[..n].copy_from_slice(&converted[..n]);
                 } else {
-                let stride = self.backend.last_stride();
-                match stride {
-                    Some(s) if s > 0 && s != row_bytes => {
-                        // De-stride: compact each row, dropping trailing padding.
-                        let rows = buf.len() / s;
-                        for y in 0..rows.min(res.height as usize) {
-                            let src_off = y * s;
-                            let dst_off = y * row_bytes;
-                            if src_off + row_bytes <= buf.len()
-                                && dst_off + row_bytes <= data.len()
-                            {
-                                data[dst_off..dst_off + row_bytes]
-                                    .copy_from_slice(&buf[src_off..src_off + row_bytes]);
+                    let stride = self.backend.last_stride();
+                    match stride {
+                        Some(s) if s > 0 && s != row_bytes => {
+                            // De-stride: compact each row, dropping trailing padding.
+                            let rows = buf.len() / s;
+                            for y in 0..rows.min(res.height as usize) {
+                                let src_off = y * s;
+                                let dst_off = y * row_bytes;
+                                if src_off + row_bytes <= buf.len()
+                                    && dst_off + row_bytes <= data.len()
+                                {
+                                    data[dst_off..dst_off + row_bytes]
+                                        .copy_from_slice(&buf[src_off..src_off + row_bytes]);
+                                }
+                            }
+                        }
+                        _ => {
+                            let n = buf.len().min(data.len());
+                            data[..n].copy_from_slice(&buf[..n]);
+                            if n < data.len() {
+                                for b in &mut data[n..] {
+                                    *b = 0;
+                                }
                             }
                         }
                     }
-                    _ => {
-                        let n = buf.len().min(data.len());
-                        data[..n].copy_from_slice(&buf[..n]);
-                        if n < data.len() {
-                            for b in &mut data[n..] {
-                                *b = 0;
-                            }
-                        }
-                    }
-                }
                 } // close else (non-NV12)
             }
         }
@@ -987,17 +988,13 @@ impl DynamicPipeWireBackend {
         type PwMainLoopDestroy = unsafe extern "C" fn(*mut c_void);
         type PwMainLoopRun = unsafe extern "C" fn(*mut c_void) -> std::os::raw::c_int;
         type PwMainLoopQuit = unsafe extern "C" fn(*mut c_void);
-        type PwContextNew =
-            unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> *mut c_void;
+        type PwContextNew = unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> *mut c_void;
         type PwContextDestroy = unsafe extern "C" fn(*mut c_void);
         type PwContextConnect =
             unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> *mut c_void;
         type PwCoreDisconnect = unsafe extern "C" fn(*mut c_void);
-        type PwStreamNew = unsafe extern "C" fn(
-            *mut c_void,
-            *const c_char,
-            *const c_void,
-        ) -> *mut c_void;
+        type PwStreamNew =
+            unsafe extern "C" fn(*mut c_void, *const c_char, *const c_void) -> *mut c_void;
         type PwStreamConnect = unsafe extern "C" fn(
             *mut c_void,
             u32,
@@ -1006,8 +1003,7 @@ impl DynamicPipeWireBackend {
             *const *const std::os::raw::c_void,
             u32,
         ) -> std::os::raw::c_int;
-        type PwStreamDequeueBuffer =
-            unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+        type PwStreamDequeueBuffer = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
         type PwStreamDestroy = unsafe extern "C" fn(*mut c_void);
 
         let pw_init: libloading::Symbol<PwInit> = getsym!(b"pw_init\0", PwInit);
@@ -1089,13 +1085,13 @@ impl DynamicPipeWireBackend {
         format_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
         format_pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
         format_pod.extend_from_slice(&2u32.to_le_bytes()); // value video
-        // prop mediaSubtype: key=2, flags=0, pod(type=Id, size=4), value=SPA_MEDIA_SUBTYPE_raw=1
+                                                           // prop mediaSubtype: key=2, flags=0, pod(type=Id, size=4), value=SPA_MEDIA_SUBTYPE_raw=1
         format_pod.extend_from_slice(&2u32.to_le_bytes()); // key
         format_pod.extend_from_slice(&0u32.to_le_bytes()); // flags
         format_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
         format_pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
         format_pod.extend_from_slice(&1u32.to_le_bytes()); // value raw
-        // prop video format: key=SPA_FORMAT_VIDEO_format (0x20000), Id, value=SPA_VIDEO_FORMAT_RGB (15)
+                                                           // prop video format: key=SPA_FORMAT_VIDEO_format (0x20000), Id, value=SPA_VIDEO_FORMAT_RGB (15)
         format_pod.extend_from_slice(&0x00020000u32.to_le_bytes()); // key
         format_pod.extend_from_slice(&0u32.to_le_bytes()); // flags
         format_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
@@ -1125,13 +1121,13 @@ impl DynamicPipeWireBackend {
         buffers_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
         buffers_pod.extend_from_slice(&4u32.to_le_bytes()); // pod type Int (SPA_TYPE_Int=4)
         buffers_pod.extend_from_slice(&4i32.to_le_bytes()); // value: 4 buffers
-        // blocks (key=2)
+                                                            // blocks (key=2)
         buffers_pod.extend_from_slice(&2u32.to_le_bytes());
         buffers_pod.extend_from_slice(&0u32.to_le_bytes());
         buffers_pod.extend_from_slice(&4u32.to_le_bytes());
         buffers_pod.extend_from_slice(&4u32.to_le_bytes());
         buffers_pod.extend_from_slice(&1i32.to_le_bytes()); // 1 block
-        // size (key=3)
+                                                            // size (key=3)
         buffers_pod.extend_from_slice(&3u32.to_le_bytes());
         buffers_pod.extend_from_slice(&0u32.to_le_bytes());
         buffers_pod.extend_from_slice(&4u32.to_le_bytes());
@@ -1169,16 +1165,7 @@ impl DynamicPipeWireBackend {
 
         // Connect the stream for capture: direction INPUT=0, target PW_ID_ANY, flags AUTOCONNECT|MAP_BUFFERS.
         let flags: u32 = (1 << 0) | (1 << 2);
-        let _ = unsafe {
-            pw_stream_connect(
-                stream,
-                0,
-                0xffffffff,
-                flags,
-                params_ptr,
-                2,
-            )
-        };
+        let _ = unsafe { pw_stream_connect(stream, 0, 0xffffffff, flags, params_ptr, 2) };
         let _ = (format_ptr, buffers_ptr); // keep pods alive
 
         // Shared capture buffer.
@@ -1231,9 +1218,9 @@ impl DynamicPipeWireBackend {
         }
 
         let buf_ptr = unsafe { pw_stream_dequeue_buffer(stream) };
-        let mut result: Result<Vec<u8>, StudioError> = Err(StudioError::Io(
-            std::io::Error::other("PipeWire no buffer captured"),
-        ));
+        let mut result: Result<Vec<u8>, StudioError> = Err(StudioError::Io(std::io::Error::other(
+            "PipeWire no buffer captured",
+        )));
         if !buf_ptr.is_null() {
             let pw_buf = unsafe { &*(buf_ptr as *const PwBuffer) };
             if !pw_buf.buffer.is_null() {
@@ -1270,8 +1257,6 @@ impl DynamicPipeWireBackend {
         let _ = resolution;
         result
     }
-
-
 }
 
 /// Convert an NV12 buffer (Y plane + interleaved UV plane) to packed RGB24.

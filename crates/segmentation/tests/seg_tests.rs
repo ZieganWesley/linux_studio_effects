@@ -144,16 +144,30 @@ fn test_verify_mask_shape_accepts_valid() {
 
 #[test]
 fn test_verify_mask_shape_rejects_wrong_count() {
-    assert!(!studio_segmentation::verify_mask_shape(15, &[1, 4, 4], 4, 4));
+    assert!(!studio_segmentation::verify_mask_shape(
+        15,
+        &[1, 4, 4],
+        4,
+        4
+    ));
     assert!(!studio_segmentation::verify_mask_shape(0, &[1, 4, 4], 4, 4));
 }
 
 #[test]
 fn test_verify_mask_shape_rejects_wrong_spatial() {
-    assert!(!studio_segmentation::verify_mask_shape(16, &[1, 2, 8], 4, 4));
-    assert!(!studio_segmentation::verify_mask_shape(16, &[1, 4, 2], 4, 4));
+    assert!(!studio_segmentation::verify_mask_shape(
+        16,
+        &[1, 2, 8],
+        4,
+        4
+    ));
+    assert!(!studio_segmentation::verify_mask_shape(
+        16,
+        &[1, 4, 2],
+        4,
+        4
+    ));
 }
-
 
 #[cfg(feature = "onnx")]
 #[test]

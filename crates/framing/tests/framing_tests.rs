@@ -141,7 +141,6 @@ fn test_verify_faces_shape_rejects_invalid() {
     assert!(studio_framing::verify_faces_shape(0, Some(6)).is_none());
 }
 
-
 #[cfg(feature = "onnx")]
 #[test]
 fn test_framing_try_ort_faces_loaded_session() {

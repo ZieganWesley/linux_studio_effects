@@ -160,7 +160,6 @@ fn test_verify_eyes_shape_rejects_invalid() {
     assert!(!studio_eyecontact::verify_eyes_shape(4, Some(2)));
 }
 
-
 #[cfg(feature = "onnx")]
 #[test]
 fn test_eyecontact_try_ort_eyes_loaded_session() {

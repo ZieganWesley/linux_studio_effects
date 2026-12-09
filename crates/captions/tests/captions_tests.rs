@@ -158,7 +158,6 @@ fn test_verify_caption_shape_rejects_invalid() {
     assert!(!studio_captions::verify_caption_shape(&[2, 3], 7));
 }
 
-
 #[cfg(feature = "onnx")]
 #[test]
 fn test_captions_try_ort_transcribe_loaded_session() {

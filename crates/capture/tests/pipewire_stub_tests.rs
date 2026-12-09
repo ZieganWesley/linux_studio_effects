@@ -62,7 +62,10 @@ fn real_daemon_capture_gated() {
     match backend.read_frame(res) {
         Ok(buf) => {
             assert!(!buf.is_empty(), "expected captured bytes from real daemon");
-            assert!(backend.last_stride().is_some(), "expected stride from real daemon");
+            assert!(
+                backend.last_stride().is_some(),
+                "expected stride from real daemon"
+            );
         }
         Err(_) => {
             // No daemon reachable; skip.

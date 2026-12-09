@@ -495,10 +495,22 @@ impl eframe::App for StudioApp {
                 });
                 if self.framing.enabled {
                     ui.indent("auto_frame_opts", |ui| {
-                        ui.add(egui::Slider::new(&mut self.config.auto_frame.min_zoom, 1.0..=1.5).text("Min Zoom"));
-                        ui.add(egui::Slider::new(&mut self.config.auto_frame.max_zoom, 1.5..=3.0).text("Max Zoom"));
-                        ui.add(egui::Slider::new(&mut self.config.auto_frame.padding, 0.0..=0.5).text("Padding"));
-                        ui.add(egui::Slider::new(&mut self.config.auto_frame.smoothing, 0.0..=1.0).text("Smoothing"));
+                        ui.add(
+                            egui::Slider::new(&mut self.config.auto_frame.min_zoom, 1.0..=1.5)
+                                .text("Min Zoom"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.config.auto_frame.max_zoom, 1.5..=3.0)
+                                .text("Max Zoom"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.config.auto_frame.padding, 0.0..=0.5)
+                                .text("Padding"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.config.auto_frame.smoothing, 0.0..=1.0)
+                                .text("Smoothing"),
+                        );
                     });
                 }
 
@@ -523,10 +535,20 @@ impl eframe::App for StudioApp {
                         egui::ComboBox::from_label("Mode")
                             .selected_text(format!("{:?}", mode))
                             .show_ui(ui, |ui| {
-                                if ui.selectable_value(&mut mode, EyeContactMode::Natural, "Natural").clicked() {
+                                if ui
+                                    .selectable_value(&mut mode, EyeContactMode::Natural, "Natural")
+                                    .clicked()
+                                {
                                     self.eye_contact.set_mode(EyeContactMode::Natural);
                                 }
-                                if ui.selectable_value(&mut mode, EyeContactMode::GazeLock, "Gaze Lock").clicked() {
+                                if ui
+                                    .selectable_value(
+                                        &mut mode,
+                                        EyeContactMode::GazeLock,
+                                        "Gaze Lock",
+                                    )
+                                    .clicked()
+                                {
                                     self.eye_contact.set_mode(EyeContactMode::GazeLock);
                                 }
                             });
@@ -543,7 +565,10 @@ impl eframe::App for StudioApp {
                 });
                 if self.upscaler.enabled {
                     ui.indent("up_opts", |ui| {
-                        ui.add(egui::Slider::new(&mut self.config.upscaler.scale_factor, 2..=4).text("Scale"));
+                        ui.add(
+                            egui::Slider::new(&mut self.config.upscaler.scale_factor, 2..=4)
+                                .text("Scale"),
+                        );
                     });
                 }
 
@@ -553,10 +578,18 @@ impl eframe::App for StudioApp {
                     if ui.button("Preview").clicked() {
                         self.video_preview = !self.video_preview;
                     }
-                    ui.label(if self.video_preview { "Showing: WITH effects" } else { "Showing: WITHOUT effects" });
+                    ui.label(if self.video_preview {
+                        "Showing: WITH effects"
+                    } else {
+                        "Showing: WITHOUT effects"
+                    });
                 });
                 // Up/down indicator
-                ui.label(if self.video_preview { "▲ effects ON" } else { "▼ effects OFF" });
+                ui.label(if self.video_preview {
+                    "▲ effects ON"
+                } else {
+                    "▼ effects OFF"
+                });
 
                 // Captions
                 ui.horizontal(|ui| {
@@ -576,9 +609,21 @@ impl eframe::App for StudioApp {
                 });
                 if self.audio.enabled {
                     ui.indent("audio_opts", |ui| {
-                        ui.add(egui::Slider::new(&mut self.config.audio_denoise.vad_threshold, 0.0..=1.0).text("VAD Threshold"));
+                        ui.add(
+                            egui::Slider::new(
+                                &mut self.config.audio_denoise.vad_threshold,
+                                0.0..=1.0,
+                            )
+                            .text("VAD Threshold"),
+                        );
                         ui.checkbox(&mut self.config.audio_denoise.echo_cancel, "Echo Cancel");
-                        ui.add(egui::Slider::new(&mut self.config.audio_denoise.echo_cancel_delay, 1..=256).text("AEC Delay (taps)"));
+                        ui.add(
+                            egui::Slider::new(
+                                &mut self.config.audio_denoise.echo_cancel_delay,
+                                1..=256,
+                            )
+                            .text("AEC Delay (taps)"),
+                        );
                     });
                 }
 
@@ -588,7 +633,11 @@ impl eframe::App for StudioApp {
                     if ui.button("Preview").clicked() {
                         self.audio_preview = !self.audio_preview;
                     }
-                    ui.label(if self.audio_preview { "WITH denoise" } else { "WITHOUT denoise" });
+                    ui.label(if self.audio_preview {
+                        "WITH denoise"
+                    } else {
+                        "WITHOUT denoise"
+                    });
                 });
                 // Stacked waveforms: top = with, bottom = without
                 ui.label("Waveform (with)");
@@ -604,9 +653,13 @@ impl eframe::App for StudioApp {
                     .enumerate()
                     .map(|(i, v)| egui::Pos2::new(i as f32, *v * 50.0))
                     .collect();
-                let (_r, painter) = ui.allocate_painter(egui::Vec2::new(300.0, 60.0), egui::Sense::hover());
+                let (_r, painter) =
+                    ui.allocate_painter(egui::Vec2::new(300.0, 60.0), egui::Sense::hover());
                 for w in points_with.windows(2) {
-                    painter.line_segment([w[0], w[1]], egui::Stroke::new(1.0_f32, egui::Color32::GREEN));
+                    painter.line_segment(
+                        [w[0], w[1]],
+                        egui::Stroke::new(1.0_f32, egui::Color32::GREEN),
+                    );
                 }
                 ui.label("Waveform (without)");
                 let points_without: Vec<egui::Pos2> = self
@@ -615,9 +668,11 @@ impl eframe::App for StudioApp {
                     .enumerate()
                     .map(|(i, v)| egui::Pos2::new(i as f32, *v * 50.0))
                     .collect();
-                let (_r, painter) = ui.allocate_painter(egui::Vec2::new(300.0, 60.0), egui::Sense::hover());
+                let (_r, painter) =
+                    ui.allocate_painter(egui::Vec2::new(300.0, 60.0), egui::Sense::hover());
                 for w in points_without.windows(2) {
-                    painter.line_segment([w[0], w[1]], egui::Stroke::new(1.0_f32, egui::Color32::RED));
+                    painter
+                        .line_segment([w[0], w[1]], egui::Stroke::new(1.0_f32, egui::Color32::RED));
                 }
                 // Audio playback up/down stacked
                 ui.horizontal(|ui| {
