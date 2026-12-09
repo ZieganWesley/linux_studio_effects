@@ -1,7 +1,12 @@
 //! Live camera upscaler: restore sharpness after digital zoom.
 
-use studio_core::{EffectBackend, RawFrame, StudioError, UpscalerConfig};
+use studio_core::{
+    BackendKind, DeviceAvailability, EffectBackend, RawFrame, StudioError, UpscalerConfig,
+};
 use tracing::info;
+
+#[cfg(feature = "onnx")]
+use ort::session::Session;
 
 /// GPU compute accelerator (wgpu/vulkan). Probes for availability; falls
 /// back to CPU when unavailable or disabled.
@@ -97,6 +102,13 @@ pub struct UpscalerBackend {
     pub gpu: GpuAccelerator,
     last_input: Option<(u32, u32)>,
     last_output: Option<(u32, u32)>,
+    /// Inference runtime preference.
+    pub backend_kind: BackendKind,
+    /// Optional path to an ONNX model file.
+    pub model_path: Option<String>,
+    /// Loaded ONNX session (feature-gated).
+    #[cfg(feature = "onnx")]
+    pub ort_session: Option<Session>,
 }
 
 impl UpscalerBackend {
@@ -109,6 +121,10 @@ impl UpscalerBackend {
             gpu: GpuAccelerator::new(config.use_gpu),
             last_input: None,
             last_output: None,
+            backend_kind: BackendKind::Placeholder,
+            model_path: None,
+            #[cfg(feature = "onnx")]
+            ort_session: None,
         }
     }
 
@@ -133,6 +149,18 @@ impl UpscalerBackend {
                 }
             }
         }
+        // ONNX path (when a model is loaded): keep CPU fallback otherwise.
+        #[cfg(feature = "onnx")]
+        {
+            if self.ort_session.is_some() {
+                if let Some(out) = self.try_ort_upscale(frame) {
+                    self.last_input = Some((frame.resolution.width, frame.resolution.height));
+                    self.last_output = Some((out.resolution.width, out.resolution.height));
+                    return out;
+                }
+            }
+        }
+
         let scale = self.config.scale_factor.max(1);
         let w = frame.resolution.width as usize;
         let h = frame.resolution.height as usize;
@@ -195,6 +223,58 @@ impl UpscalerBackend {
         }
     }
 
+    /// Attempt ONNX-based upscaling. Returns `None` when no session is loaded
+    /// or inference fails, so the caller falls back to the CPU path.
+    #[cfg(feature = "onnx")]
+    pub fn try_ort_upscale(&mut self, frame: &RawFrame) -> Option<RawFrame> {
+        use ndarray::Array4;
+        let session = self.ort_session.as_mut()?;
+        let w = frame.resolution.width as usize;
+        let h = frame.resolution.height as usize;
+        if w == 0 || h == 0 || frame.data.len() < w * h * 3 {
+            return None;
+        }
+        // Build NCHW input [1,3,h,w] normalized to [0,1].
+        let mut data = vec![0.0f32; 3 * h * w];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 3;
+                data[y * w + x] = frame.data[i] as f32 / 255.0;
+                data[h * w + y * w + x] = frame.data[i + 1] as f32 / 255.0;
+                data[2 * h * w + y * w + x] = frame.data[i + 2] as f32 / 255.0;
+            }
+        }
+        let input = Array4::from_shape_vec((1, 3, h, w), data).ok()?;
+        let tensor = ort::value::TensorRef::from_array_view(input.view()).ok()?;
+        let outputs = session.run(ort::inputs![tensor]).ok()?;
+        let (_, out) = outputs.iter().next()?;
+        let (shape, values) = out.try_extract_tensor::<f32>().ok()?;
+        let dims: Vec<i64> = shape.iter().copied().collect();
+        let scale = self.config.scale_factor.max(1) as usize;
+        let ow = w * scale;
+        let oh = h * scale;
+        if values.len() != 3 * oh * ow {
+            return None;
+        }
+        if dims.len() >= 2 {
+            let sh = dims[dims.len() - 2] as usize;
+            let sw = dims[dims.len() - 1] as usize;
+            if sh != oh || sw != ow {
+                return None;
+            }
+        }
+        let mut out_data = vec![0u8; ow * oh * 3];
+        for i in 0..(ow * oh * 3) {
+            out_data[i] = (values[i].clamp(0.0, 1.0) * 255.0) as u8;
+        }
+        Some(RawFrame {
+            data: out_data,
+            resolution: studio_core::Resolution::new(ow as u32, oh as u32),
+            format: frame.format,
+            timestamp_ms: frame.timestamp_ms,
+        })
+    }
+
     pub fn last_input(&self) -> Option<(u32, u32)> {
         self.last_input
     }
@@ -211,6 +291,50 @@ impl UpscalerBackend {
         self.config.use_gpu = use_gpu;
         self.gpu = GpuAccelerator::new(use_gpu);
     }
+
+    pub fn backend_kind(&self) -> BackendKind {
+        self.backend_kind
+    }
+
+    pub fn set_backend_kind(&mut self, kind: BackendKind) {
+        self.backend_kind = kind;
+    }
+
+    pub fn set_model_path(&mut self, path: Option<String>) {
+        self.model_path = path;
+    }
+
+    pub fn device_availability(&self) -> DeviceAvailability {
+        DeviceAvailability::cpu_only()
+    }
+
+    #[cfg(feature = "onnx")]
+    pub fn has_ort_session(&self) -> bool {
+        self.ort_session.is_some()
+    }
+
+    pub fn init_inference(&mut self) -> Result<BackendKind, StudioError> {
+        if matches!(
+            self.backend_kind,
+            BackendKind::OnnxNpu | BackendKind::OnnxCpu
+        ) {
+            #[cfg(feature = "onnx")]
+            {
+                if let Some(path) = &self.model_path {
+                    if let Ok(env) = ort::init().build() {
+                        if let Ok(mut b) = Session::builder(&env) {
+                            if let Ok(sess) = b.commit_from_file(path) {
+                                self.ort_session = Some(sess);
+                                return Ok(self.backend_kind);
+                            }
+                        }
+                    }
+                }
+            }
+            self.backend_kind = BackendKind::Placeholder;
+        }
+        Ok(self.backend_kind)
+    }
 }
 
 impl Default for UpscalerBackend {
@@ -226,9 +350,14 @@ impl EffectBackend for UpscalerBackend {
 
     fn init(&mut self) -> Result<(), StudioError> {
         info!(
-            "Initializing upscaler (scale={}, model={:?})",
-            self.config.scale_factor, self.config.model
+            "Initializing upscaler (scale={}, model={:?}, backend={:?})",
+            self.config.scale_factor, self.config.model, self.backend_kind
         );
+        if self.model_path.is_some() {
+            self.backend_kind = BackendKind::OnnxCpu;
+            let _ =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.init_inference()));
+        }
         Ok(())
     }
 

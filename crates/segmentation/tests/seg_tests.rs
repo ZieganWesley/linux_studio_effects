@@ -189,3 +189,61 @@ fn test_segmentation_try_ort_mask_loaded_session() {
     assert!(r.is_some());
     assert_eq!(r.unwrap().len(), 16);
 }
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_segmentation_init_loads_session() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model.onnx");
+    let mut b = SegmentationBackend::default();
+    b.set_model_path(Some(path.to_string()));
+    b.init();
+    assert!(b.has_ort_session());
+    let mut frame = RawFrame {
+        data: vec![0u8; 4 * 4 * 3],
+        resolution: Resolution::new(4, 4),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    assert!(b.process(&mut frame).is_ok());
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_segmentation_init_no_session() {
+    let mut b = SegmentationBackend::default();
+    b.set_model_path(Some("/nonexistent/model.onnx".to_string()));
+    b.init();
+    assert!(!b.has_ort_session());
+    let mut frame = RawFrame {
+        data: vec![0u8; 4 * 4 * 3],
+        resolution: Resolution::new(4, 4),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    assert!(b.process(&mut frame).is_ok());
+
+    let mut b2 = SegmentationBackend::default();
+    if b2.init().is_err() {
+        return;
+    }
+    assert!(!b2.has_ort_session());
+    assert!(b2.process(&mut frame).is_ok());
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+#[ignore = "requires libonnxruntime (set ORT_DYLIB_PATH)"]
+fn test_onnx_path_runs() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model.onnx");
+    let mut b = studio_segmentation::SegmentationBackend::default();
+    b.set_model_path(Some(path.to_string()));
+    b.init();
+    assert!(b.has_ort_session());
+    let mut frame = studio_core::RawFrame {
+        data: vec![0u8; 4 * 4 * 3],
+        resolution: studio_core::Resolution::new(4, 4),
+        format: studio_core::PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let _ = b.process(&mut frame);
+}

@@ -246,7 +246,15 @@ impl EffectBackend for EyeContactBackend {
     }
 
     fn init(&mut self) -> Result<(), StudioError> {
-        info!("Initializing eye contact backend (mode: {:?})", self.mode);
+        info!(
+            "Initializing eye-contact backend (backend={:?})",
+            self.backend_kind
+        );
+        if self.model_path.is_some() {
+            self.backend_kind = BackendKind::OnnxCpu;
+            let _ =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.init_inference()));
+        }
         Ok(())
     }
 

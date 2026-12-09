@@ -127,3 +127,79 @@ fn test_i18n_translator() {
     assert_eq!(Locale::from_code("es"), Locale::Es);
     assert_eq!(Locale::Es.code(), "es");
 }
+
+// ---- mean_frame_diff -------------------------------------------------------
+
+fn rgb_frame(width: u32, height: u32, byte: u8) -> RawFrame {
+    RawFrame {
+        data: vec![byte; (width * height * 3) as usize],
+        resolution: Resolution::new(width, height),
+        format: PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    }
+}
+
+#[test]
+fn test_frame_diff_identical_frames_is_zero() {
+    let a = RawFrame {
+        data: (0..48u8).collect(),
+        resolution: Resolution::new(4, 4),
+        format: PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let b = a.clone();
+    assert_eq!(mean_frame_diff(&a, &b), Some(0.0));
+}
+
+#[test]
+fn test_frame_diff_controlled_delta_is_twenty_percent() {
+    // Every channel moves by 51 of 255 = 20%.
+    let a = rgb_frame(2, 2, 0);
+    let b = rgb_frame(2, 2, 51);
+    let diff = mean_frame_diff(&a, &b).unwrap();
+    assert!((diff - 0.2).abs() < 1e-6, "diff = {diff}");
+}
+
+#[test]
+fn test_frame_diff_black_against_white_is_one() {
+    let black = rgb_frame(4, 4, 0);
+    let white = rgb_frame(4, 4, 255);
+    assert_eq!(mean_frame_diff(&black, &white), Some(1.0));
+    assert_eq!(mean_frame_diff(&white, &black), Some(1.0));
+}
+
+#[test]
+fn test_frame_diff_rejects_mismatched_data_length() {
+    let a = rgb_frame(2, 2, 0);
+    let mut b = rgb_frame(2, 2, 0);
+    b.data.pop();
+    assert_eq!(mean_frame_diff(&a, &b), None);
+}
+
+#[test]
+fn test_frame_diff_rejects_mismatched_resolution() {
+    let a = rgb_frame(2, 2, 0);
+    let b = rgb_frame(4, 1, 0);
+    assert_eq!(a.data.len(), b.data.len());
+    assert_eq!(mean_frame_diff(&a, &b), None);
+}
+
+#[test]
+fn test_frame_diff_rejects_mismatched_pixel_format() {
+    let a = rgb_frame(2, 2, 0);
+    let mut b = rgb_frame(2, 2, 0);
+    b.format = PixelFormat::Rgba32;
+    assert_eq!(mean_frame_diff(&a, &b), None);
+}
+
+#[test]
+fn test_frame_diff_rejects_empty_frames() {
+    let a = RawFrame {
+        data: Vec::new(),
+        resolution: Resolution::new(0, 0),
+        format: PixelFormat::Rgb24,
+        timestamp_ms: 0,
+    };
+    let b = a.clone();
+    assert_eq!(mean_frame_diff(&a, &b), None);
+}

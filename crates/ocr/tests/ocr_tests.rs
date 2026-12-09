@@ -231,3 +231,32 @@ fn test_ocr_try_ort_extract_text_loaded_session() {
     let r = b.try_ort_extract_text(&data, region, 2);
     assert!(r.is_some());
 }
+
+#[cfg(feature = "onnx")]
+#[test]
+fn test_ocr_init_loads_session() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model.onnx");
+    let mut b = OcrBackend::default();
+    b.set_model_path(Some(path.to_string()));
+    b.init();
+    assert!(b.has_ort_session());
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+#[ignore = "requires libonnxruntime (set ORT_DYLIB_PATH)"]
+fn test_onnx_path_runs() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/model.onnx");
+    let mut b = studio_ocr::OcrBackend::default();
+    b.set_model_path(Some(path.to_string()));
+    b.init();
+    assert!(b.has_ort_session());
+    let frame_data = vec![0u8; 4 * 4 * 3];
+    let region = studio_ocr::OcrRegion {
+        x: 0,
+        y: 0,
+        w: 4,
+        h: 4,
+    };
+    let _ = b.extract_text(&frame_data, region, 4);
+}

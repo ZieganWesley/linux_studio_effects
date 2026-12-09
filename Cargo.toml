@@ -40,6 +40,7 @@ toml = "0.8"
 
 # Error handling
 thiserror = "1"
+libc = "0.2"
 
 # Logging
 tracing = "0.1"

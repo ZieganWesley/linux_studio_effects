@@ -1,7 +1,25 @@
-//! Audio denoise backend: PipeWire filter-chain (RNNoise) + echo cancel.
+//! Audio denoise backend and the real capture -> denoise -> sink path.
 
 use studio_core::{AudioBackend, AudioDenoiseConfig, StudioError};
 use tracing::info;
+
+pub mod alsa;
+pub mod cleanmic;
+pub mod engine;
+pub mod pulse;
+pub mod worker;
+
+pub use alsa::{
+    available_audio_sinks, available_audio_sources, is_monitor_device, list_pcm_devices,
+    resolve_audio_sink, resolve_audio_source, AlsaSink, AlsaSource, AudioDevice,
+};
+pub use cleanmic::is_cleanmic_sink_name;
+pub use engine::{
+    apply_audio_settings, AudioEngine, AudioParams, AudioStatus, PcmSink, PcmSource,
+    DEFAULT_BLOCK_FRAMES, DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE,
+};
+pub use pulse::PulseSink;
+pub use worker::{resolve_sink_or_create_cleanmic, AudioWorker, OutputTarget, SinkResolution};
 
 /// Availability of optional PipeWire/RNNoise/AEC pieces for graceful fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
