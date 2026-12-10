@@ -1,33 +1,28 @@
 # Backend Traits & Crates
 
-## Core Traits (`studio-core/src/pipeline.rs`)
+## Core Traits (`crates/core/src/pipeline.rs`)
 
-- `EffectBackend` — `name()`, `init()`, `process(&mut RawFrame)`, `is_enabled()`,
-  `set_enabled()`, `set_level()`
+- `EffectBackend` — `name()`, `init()`, `process(&mut RawFrame)`, `is_enabled()`, `set_enabled()`, `set_level()`
 - `CaptureBackend` — `name()`, `init(Resolution)`, `capture_frame()`, `release()`
 - `OutputBackend` — `name()`, `init(Resolution)`, `write_frame()`, `release()`
-- `AudioBackend` — `name()`, `init()`, `process_audio(&mut [f32])`, `release()`,
-  `is_enabled()`, `set_enabled()`, `set_level()`, `set_vad_threshold()`,
-  `set_echo_cancel()`, `set_echo_cancel_delay()`
+- `AudioBackend` — `name()`, `init()`, `process_audio(&mut [f32])`, `release()`, `is_enabled()`, `set_enabled()`, `set_level()`, `set_vad_threshold()`, `set_echo_cancel()`, `set_echo_cancel_delay()`
 
-## Crate → Trait Mapping
+## Crate Mapping
 
-| Crate | Trait | Key Types |
+| Crate | Trait(s) | Key Types |
 |---|---|---|
-| studio-capture | `CaptureBackend`, `OutputBackend` | `PipeWireCapture`, `V4l2Capture`, `V4l2LoopbackOutput`, `MockCapture`, `MockOutput`, `PipelineRunner` (with optional audio/captions/OCR backends) |
-| studio-segmentation | `EffectBackend` | `SegmentationBackend` |
-| studio-framing | `EffectBackend` | `FramingBackend` |
-| studio-eyecontact | `EffectBackend` | `EyeContactBackend` |
-| studio-upscaler | `EffectBackend` | `UpscalerBackend` |
-| studio-audio | `AudioBackend` | `AudioDenoiseBackend` |
-| studio-captions | `EffectBackend` | `CaptionsBackend` |
-| studio-ocr | `EffectBackend` | `OcrBackend` |
+| `studio-capture` | `CaptureBackend`, `OutputBackend` | `V4l2Capture`, `PipeWireCapture`, `V4l2LoopbackOutput`, `MockCapture`, `MockOutput`, `PipelineRunner` |
+| `studio-segmentation` | `EffectBackend` | `SegmentationBackend` |
+| `studio-framing` | `EffectBackend` | `FramingBackend` |
+| `studio-eyecontact` | `EffectBackend` | `EyeContactBackend` |
+| `studio-upscaler` | `EffectBackend` | `UpscalerBackend`, `GpuAccelerator` |
+| `studio-audio` | `AudioBackend`, `PcmSource`, `PcmSink` | `AudioDenoiseBackend`, `AlsaSource`, `AlsaSink`, `PulseSink`, `AudioEngine`, `AudioWorker` |
+| `studio-captions` | `EffectBackend` | `CaptionsBackend` |
+| `studio-ui` | `StudioBackend` | `RealStudioBackend`, `MockBackend`, `StudioState` |
 
 ## Adding a New Backend
 
-1. Create crate under `crates/<name>/`.
-2. Add to workspace `members` in root `Cargo.toml`.
-3. Add workspace dependency entry.
-4. Implement the relevant trait from `studio-core`.
-5. Add tests in `crates/<name>/tests/`.
-6. Add UI control in `crates/ui/src/main.rs`.
+1. Create a crate under `crates/<name>/` and add it to workspace `members` and `[workspace.dependencies]` in `Cargo.toml`.
+2. Implement the relevant trait from `studio-core`.
+3. Add unit/integration tests under `crates/<name>/tests/`.
+4. Wire configuration and controls into `crates/ui/src/real_backend.rs`, `crates/ui/src/state.rs`, and `crates/ui/src/views/`.
