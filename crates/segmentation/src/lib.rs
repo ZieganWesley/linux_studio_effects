@@ -38,6 +38,7 @@ pub struct SegmentationBackend {
     /// Loaded ONNX session (feature-gated).
     #[cfg(feature = "onnx")]
     pub ort_session: Option<Session>,
+    scratch_frame: Vec<u8>,
 }
 
 impl SegmentationBackend {
@@ -53,6 +54,7 @@ impl SegmentationBackend {
             model_path: None,
             #[cfg(feature = "onnx")]
             ort_session: None,
+            scratch_frame: Vec::new(),
         }
     }
 
@@ -152,6 +154,7 @@ impl SegmentationBackend {
                 #[cfg(feature = "onnx")]
                 {
                     if let Some(path) = &self.model_path {
+                        if studio_core::probe_onnx_runtime_dylib() {
                         match ort::init().build() {
                             Ok(env) => match Session::builder(&env) {
                                 Ok(mut b) => match b.commit_from_file(path) {
@@ -170,6 +173,7 @@ impl SegmentationBackend {
                             Err(e) => {
                                 tracing::warn!("ORT init failed: {}", e);
                             }
+                        }
                         }
                     }
                 }
@@ -231,14 +235,32 @@ impl EffectBackend for SegmentationBackend {
             return Ok(());
         }
         #[cfg(feature = "onnx")]
-        let mask = self
+        let mut mask = self
             .try_ort_mask(frame)
             .unwrap_or_else(|| self.generate_mask(frame));
         #[cfg(not(feature = "onnx"))]
-        let mask = self.generate_mask(frame);
-        self.last_mask = Some(mask.clone());
+        let mut mask = self.generate_mask(frame);
+        // Temporal EMA smoothing prevents matte edge shimmer across frames.
+        if let Some(prev) = self.last_mask.as_mut() {
+            if prev.len() == mask.len() {
+                for (m, p) in mask.iter_mut().zip(prev.iter_mut()) {
+                    let smoothed = 0.70 * *m + 0.30 * *p;
+                    *m = smoothed;
+                    *p = smoothed;
+                }
+            } else {
+                *prev = mask.clone();
+            }
+        } else {
+            self.last_mask = Some(mask.clone());
+        }
 
-        let original = frame.data.clone();
+        let needed = w * h * 3;
+        if self.scratch_frame.len() != needed {
+            self.scratch_frame.resize(needed, 0);
+        }
+        self.scratch_frame.copy_from_slice(&frame.data[..needed]);
+        let original = &self.scratch_frame;
         let radius = (self.level * 5.0).max(1.0) as usize;
         let bg = self.background_color;
 

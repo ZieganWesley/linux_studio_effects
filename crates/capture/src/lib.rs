@@ -289,8 +289,20 @@ impl DynamicPipeWireBackend {
 
         unsafe extern "C" fn global_remove_cb(_data: *mut c_void, _id: u32) {}
 
-        let mut hook: [usize; 4] = [0, 0, 0, 0]; // spa_hook: 2-ptr list + funcs + priv
-                                              // Actually spa_hook needs proper layout; use a zeroed struct of 3 pointers.
+        #[repr(C)]
+        struct EnumSpaHook {
+            link: [*mut c_void; 2],
+            cb: [*const c_void; 2],
+            removed: Option<unsafe extern "C" fn(*mut c_void)>,
+            priv_: *mut c_void,
+        }
+        const _: () = assert!(std::mem::size_of::<EnumSpaHook>() == 6 * std::mem::size_of::<usize>());
+        let mut hook = EnumSpaHook {
+            link: [std::ptr::null_mut(); 2],
+            cb: [std::ptr::null(); 2],
+            removed: None,
+            priv_: std::ptr::null_mut(),
+        };
         let events = RegistryEvents {
             version: 3,
             global: Some(global_cb),
@@ -300,7 +312,7 @@ impl DynamicPipeWireBackend {
         unsafe {
             pw_registry_add_listener(
                 registry,
-                hook.as_mut_ptr() as *mut c_void,
+                &mut hook as *mut EnumSpaHook as *mut c_void,
                 &events as *const RegistryEvents as *const c_void,
                 collected_ptr,
             );
@@ -311,11 +323,12 @@ impl DynamicPipeWireBackend {
         // Extract a raw, 'static function pointer so it can be called from
         // another thread without borrowing the library.
         let quit_fn: unsafe extern "C" fn(*mut c_void) = *pw_main_loop_quit;
-        std::thread::spawn(move || {
+        let quit_handle = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
             unsafe { quit_fn(ml as *mut c_void) };
         });
         unsafe { pw_main_loop_run(main_loop) };
+        let _ = quit_handle.join();
 
         // Collect results.
         let devices = collected.lock().map(|v| v.clone()).unwrap_or_default();
@@ -402,6 +415,7 @@ pub struct PipeWireCapture {
     enabled: bool,
     backend: Box<dyn PipeWireBackend>,
     devices: Vec<CaptureDevice>,
+    start_instant: std::time::Instant,
 }
 
 impl PipeWireCapture {
@@ -415,6 +429,7 @@ impl PipeWireCapture {
             enabled: false,
             backend,
             devices: Vec::new(),
+            start_instant: std::time::Instant::now(),
         }
     }
 
@@ -495,7 +510,7 @@ impl CaptureBackend for PipeWireCapture {
             data,
             resolution: res,
             format: studio_core::PixelFormat::Rgb24,
-            timestamp_ms: 0,
+            timestamp_ms: self.start_instant.elapsed().as_millis() as u64,
         })
     }
 
@@ -520,6 +535,9 @@ const V4L2_PIX_FMT_BGR24: u32 = 0x33524742; // "BGR3"
 const V4L2_PIX_FMT_YUYV: u32 = 0x56595559; // "YUYV"
 const V4L2_PIX_FMT_UYVY: u32 = 0x59565955; // "UYVY"
 const V4L2_PIX_FMT_NV12: u32 = 0x3231564E; // "NV12"
+const V4L2_PIX_FMT_MJPEG: u32 = 0x47504A4D; // "MJPG"
+const V4L2_PIX_FMT_JPEG: u32 = 0x4745504A; // "JPEG"
+const V4L2_PIX_FMT_GREY: u32 = 0x59455247; // "GREY"
 
 // ioctl numbers (x86_64)
 const VIDIOC_QUERYCAP: libc::c_ulong = 0x80685600;
@@ -564,8 +582,9 @@ struct V4l2PixFormat {
 #[repr(C)]
 struct V4l2Format {
     type_: u32,
+    _pad0: u32, // union fmt is 8-byte aligned on 64-bit Linux (<linux/videodev2.h>)
     fmt: V4l2PixFormat,
-    _pad: [u8; 208 - 4 - 48],
+    _pad: [u8; 200 - 48],
 }
 
 #[repr(C)]
@@ -612,6 +631,8 @@ unsafe impl Send for MmapBuffer {}
 // encoding used by the kernel headers (sizes verified on this platform).
 const _: () = assert!(std::mem::size_of::<V4l2Buffer>() == 88);
 const _: () = assert!(std::mem::size_of::<V4l2Format>() == 208);
+const _: () = assert!(std::mem::size_of::<V4l2Capability>() == 104);
+const _: () = assert!(std::mem::size_of::<V4l2Format>() == 208);
 const _: () = assert!(std::mem::size_of::<V4l2RequestBuffers>() == 20);
 
 const fn v4l2_ioc(dir: u32, ty: u8, nr: u8, size: usize) -> u32 {
@@ -643,6 +664,8 @@ pub struct V4l2Capture {
     device: Option<File>,
     // negotiated pixel format
     pixel_format: u32,
+    consecutive_errors: u32,
+    start_instant: std::time::Instant,
 }
 
 impl V4l2Capture {
@@ -659,6 +682,8 @@ impl V4l2Capture {
             streaming: false,
             device: None,
             pixel_format: V4L2_PIX_FMT_RGB24,
+            consecutive_errors: 0,
+            start_instant: std::time::Instant::now(),
         }
     }
 
@@ -668,6 +693,9 @@ impl V4l2Capture {
 
     /// Try to set up mmap capture. Returns Ok(()) on success.
     fn setup_mmap(&mut self, resolution: Resolution) -> Result<(), StudioError> {
+        self.teardown_mmap();
+        self.consecutive_errors = 0;
+        self.bytesperline = 0;
         let cpath = std::ffi::CString::new(self.device_path.as_str())
             .map_err(|_| StudioError::Io(std::io::Error::other("bad path")))?;
         let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK) };
@@ -696,12 +724,23 @@ impl V4l2Capture {
                     | V4L2_PIX_FMT_YUYV
                     | V4L2_PIX_FMT_UYVY
                     | V4L2_PIX_FMT_NV12
+                    | V4L2_PIX_FMT_MJPEG
+                    | V4L2_PIX_FMT_JPEG
+                    | V4L2_PIX_FMT_GREY
             )
         };
         let attempts = [
             (resolution.width, resolution.height, V4L2_PIX_FMT_YUYV),
+            (resolution.width, resolution.height, V4L2_PIX_FMT_NV12),
+            (resolution.width, resolution.height, V4L2_PIX_FMT_MJPEG),
+            (resolution.width, resolution.height, V4L2_PIX_FMT_UYVY),
             (resolution.width, resolution.height, V4L2_PIX_FMT_RGB24),
+            (resolution.width, resolution.height, V4L2_PIX_FMT_BGR24),
+            (resolution.width, resolution.height, V4L2_PIX_FMT_GREY),
             (640, 480, V4L2_PIX_FMT_YUYV),
+            (640, 480, V4L2_PIX_FMT_MJPEG),
+            (640, 480, V4L2_PIX_FMT_NV12),
+            (640, 480, V4L2_PIX_FMT_GREY),
         ];
         let mut negotiated_fmt: Option<V4l2Format> = None;
         for (w, h, pf) in attempts {
@@ -830,17 +869,26 @@ impl V4l2Capture {
                     revents: 0,
                 };
                 let pr = unsafe { libc::poll(&mut pfd, 1, 50) };
+                if pr < 0 || (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                    self.consecutive_errors = self.consecutive_errors.saturating_add(1);
+                    return None;
+                }
                 if pr > 0 && (pfd.revents & libc::POLLIN) != 0 {
                     buf = unsafe { std::mem::zeroed() };
                     buf.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
                     buf.memory = V4L2_MEMORY_MMAP;
                     r = unsafe { libc::ioctl(fd, VIDIOC_DQBUF, &mut buf as *mut _) };
                 }
+            } else {
+                self.consecutive_errors = self.consecutive_errors.saturating_add(1);
+                return None;
             }
             if r < 0 {
+                self.consecutive_errors = self.consecutive_errors.saturating_add(1);
                 return None;
             }
         }
+        self.consecutive_errors = 0;
 
         let idx = buf.index as usize;
         if idx >= self.buffers.len() {
@@ -849,13 +897,14 @@ impl V4l2Capture {
             return None;
         }
 
+        const V4L2_BUF_FLAG_ERROR: u32 = 0x0040;
         let b = &self.buffers[idx];
         let used = (buf.bytesused as usize).min(b.length);
         let neg = self.negotiated_resolution.unwrap_or(resolution);
         let nw = neg.width as usize;
         let nh = neg.height as usize;
 
-        let decoded = if b.ptr.is_null() || used == 0 || nw == 0 || nh == 0 {
+        let decoded = if (buf.flags & V4L2_BUF_FLAG_ERROR) != 0 || b.ptr.is_null() || used == 0 || nw == 0 || nh == 0 {
             None
         } else {
             let src = unsafe { std::slice::from_raw_parts(b.ptr, used) };
@@ -896,6 +945,37 @@ impl V4l2Capture {
                     let stride = (self.bytesperline as usize).max(nw * 3);
                     if src.len() >= nh * nw * 3 {
                         Some(bgr_to_rgb(src, nw, nh, stride))
+                    } else {
+                        None
+                    }
+                }
+                V4L2_PIX_FMT_MJPEG | V4L2_PIX_FMT_JPEG => {
+                    image::load_from_memory_with_format(src, image::ImageFormat::Jpeg)
+                        .ok()
+                        .map(|img| {
+                            let rgb_img = img.to_rgb8();
+                            let (jw, jh) = (rgb_img.width() as usize, rgb_img.height() as usize);
+                            let raw = rgb_img.into_raw();
+                            if jw == nw && jh == nh {
+                                raw
+                            } else {
+                                rescale_rgb24(&raw, jw, jh, nw, nh)
+                            }
+                        })
+                }
+                V4L2_PIX_FMT_GREY => {
+                    let stride = (self.bytesperline as usize).max(nw);
+                    if src.len() >= nh * nw {
+                        let mut rgb = Vec::with_capacity(nw * nh * 3);
+                        for y in 0..nh {
+                            for x in 0..nw {
+                                let v = src.get(y * stride + x).copied().unwrap_or(0);
+                                rgb.push(v);
+                                rgb.push(v);
+                                rgb.push(v);
+                            }
+                        }
+                        Some(rgb)
                     } else {
                         None
                     }
@@ -957,23 +1037,40 @@ impl CaptureBackend for V4l2Capture {
 
     fn capture_frame(&mut self) -> Result<RawFrame, StudioError> {
         let res = self.resolution.unwrap_or(Resolution::new(1280, 720));
-        let mut data = vec![0u8; (res.pixels() * 3) as usize];
+        let mut data: Vec<u8>;
         let mut read_ok = false;
 
         if self.streaming {
             if let Some(d) = self.capture_mmap_frame(res) {
-                self.last_good_frame = Some(d.clone());
+                if let Some(cached) = self.last_good_frame.as_mut() {
+                    if cached.len() == d.len() {
+                        cached.copy_from_slice(&d);
+                    } else {
+                        *cached = d.clone();
+                    }
+                } else {
+                    self.last_good_frame = Some(d.clone());
+                }
                 data = d;
                 read_ok = true;
-            } else if let Some(cached) = &self.last_good_frame {
-                data = cached.clone();
-                read_ok = true;
+            } else if self.consecutive_errors < 3 {
+                if let Some(cached) = &self.last_good_frame {
+                    data = cached.clone();
+                    read_ok = true;
+                } else {
+                    return Err(StudioError::Io(std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "camera frame not ready",
+                    )));
+                }
             } else {
                 return Err(StudioError::Io(std::io::Error::new(
-                    std::io::ErrorKind::WouldBlock,
-                    "camera frame not ready",
+                    std::io::ErrorKind::BrokenPipe,
+                    "camera stream stalled or disconnected",
                 )));
             }
+        } else {
+            data = vec![0u8; (res.pixels() * 3) as usize];
         }
 
         if !read_ok {
@@ -1006,7 +1103,7 @@ impl CaptureBackend for V4l2Capture {
             data,
             resolution: res,
             format: studio_core::PixelFormat::Rgb24,
-            timestamp_ms: 0,
+            timestamp_ms: self.start_instant.elapsed().as_millis() as u64,
         })
     }
 
@@ -1014,6 +1111,8 @@ impl CaptureBackend for V4l2Capture {
         self.enabled = false;
         self.resolution = None;
         self.negotiated_resolution = None;
+        self.bytesperline = 0;
+        self.consecutive_errors = 0;
         self.last_good_frame = None;
         self.teardown_mmap();
         self.device = None;
@@ -1031,8 +1130,11 @@ pub struct V4l2LoopbackOutput {
     resolution: Option<Resolution>,
     enabled: bool,
     device: Option<File>,
-    /// Driver accepted the RGB24 output format we write.
+    /// Negotiated pixel format accepted by v4l2loopback (RGB24 or YUYV).
+    pixel_format: u32,
+    /// Driver accepted the output format we write.
     format_negotiated: bool,
+    scratch_yuyv: Vec<u8>,
 }
 
 impl V4l2LoopbackOutput {
@@ -1042,7 +1144,9 @@ impl V4l2LoopbackOutput {
             resolution: None,
             enabled: false,
             device: None,
+            pixel_format: V4L2_PIX_FMT_RGB24,
             format_negotiated: false,
+            scratch_yuyv: Vec::new(),
         }
     }
 
@@ -1060,31 +1164,62 @@ impl V4l2LoopbackOutput {
     }
 }
 
-/// Tell v4l2loopback which format we will write. Without this the node keeps
-/// its default (YUYV) and consumers see a wrong-format stream.
-fn set_v4l2_output_format(fd: i32, resolution: Resolution) -> Result<(), StudioError> {
-    let mut fmt: V4l2Format = unsafe { std::mem::zeroed() };
-    fmt.type_ = V4L2_BUF_TYPE_VIDEO_OUTPUT;
-    fmt.fmt.width = resolution.width;
-    fmt.fmt.height = resolution.height;
-    fmt.fmt.pixelformat = V4L2_PIX_FMT_RGB24;
-    fmt.fmt.field = V4L2_FIELD_ANY;
-    fmt.fmt.bytesperline = resolution.width * 3;
-    fmt.fmt.sizeimage = resolution.width * resolution.height * 3;
-    let r = unsafe { libc::ioctl(fd, VIDIOC_S_FMT, &mut fmt as *mut _) };
-    if r < 0 {
-        return Err(StudioError::Io(std::io::Error::other(format!(
-            "v4l2loopback set format failed: {}",
-            std::io::Error::last_os_error()
-        ))));
+/// Tell v4l2loopback which format we will write (RGB24 preferred, YUYV fallback).
+fn set_v4l2_output_format(fd: i32, resolution: Resolution) -> Result<u32, StudioError> {
+    for (pf, bpp) in [(V4L2_PIX_FMT_RGB24, 3u32), (V4L2_PIX_FMT_YUYV, 2u32)] {
+        let mut fmt: V4l2Format = unsafe { std::mem::zeroed() };
+        fmt.type_ = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+        fmt.fmt.width = resolution.width;
+        fmt.fmt.height = resolution.height;
+        fmt.fmt.pixelformat = pf;
+        fmt.fmt.field = V4L2_FIELD_ANY;
+        fmt.fmt.bytesperline = resolution.width * bpp;
+        fmt.fmt.sizeimage = resolution.width * resolution.height * bpp;
+        let r = unsafe { libc::ioctl(fd, VIDIOC_S_FMT, &mut fmt as *mut _) };
+        if r >= 0 && fmt.fmt.pixelformat == pf {
+            return Ok(pf);
+        }
     }
-    if fmt.fmt.pixelformat != V4L2_PIX_FMT_RGB24 {
-        return Err(StudioError::Io(std::io::Error::other(format!(
-            "v4l2loopback refused RGB24, got format 0x{:08x}",
-            fmt.fmt.pixelformat
-        ))));
+    Err(StudioError::Io(std::io::Error::other(format!(
+        "v4l2loopback set format (RGB24/YUYV) failed: {}",
+        std::io::Error::last_os_error()
+    ))))
+}
+
+fn rgb24_to_yuyv_into(rgb: &[u8], width: usize, height: usize, out: &mut Vec<u8>) {
+    let needed = width * height * 2;
+    if out.len() != needed {
+        out.resize(needed, 0);
     }
-    Ok(())
+    for y in 0..height {
+        for x in (0..width).step_by(2) {
+            let i0 = (y * width + x) * 3;
+            let i1 = if x + 1 < width {
+                (y * width + x + 1) * 3
+            } else {
+                i0
+            };
+            if i1 + 2 >= rgb.len() {
+                break;
+            }
+            let (r0, g0, b0) = (rgb[i0] as i32, rgb[i0 + 1] as i32, rgb[i0 + 2] as i32);
+            let (r1, g1, b1) = (rgb[i1] as i32, rgb[i1 + 1] as i32, rgb[i1 + 2] as i32);
+            let y0 = ((66 * r0 + 129 * g0 + 25 * b0 + 128) >> 8) + 16;
+            let y1 = ((66 * r1 + 129 * g1 + 25 * b1 + 128) >> 8) + 16;
+            let r_avg = (r0 + r1) >> 1;
+            let g_avg = (g0 + g1) >> 1;
+            let b_avg = (b0 + b1) >> 1;
+            let u = ((-38 * r_avg - 74 * g_avg + 112 * b_avg + 128) >> 8) + 128;
+            let v = ((112 * r_avg - 94 * g_avg - 18 * b_avg + 128) >> 8) + 128;
+            let di = (y * width + x) * 2;
+            if di + 3 < out.len() {
+                out[di] = y0.clamp(0, 255) as u8;
+                out[di + 1] = u.clamp(0, 255) as u8;
+                out[di + 2] = y1.clamp(0, 255) as u8;
+                out[di + 3] = v.clamp(0, 255) as u8;
+            }
+        }
+    }
 }
 
 impl Default for V4l2LoopbackOutput {
@@ -1105,10 +1240,12 @@ impl OutputBackend for V4l2LoopbackOutput {
         );
         self.resolution = Some(resolution);
         if Path::new(&self.device_path).exists() {
+            use std::os::unix::fs::OpenOptionsExt;
             use std::os::unix::io::AsRawFd;
             let f = OpenOptions::new()
                 .read(true)
                 .write(true)
+                .custom_flags(libc::O_NONBLOCK)
                 .open(&self.device_path)
                 .map_err(|e| {
                     StudioError::Io(std::io::Error::other(format!(
@@ -1116,7 +1253,8 @@ impl OutputBackend for V4l2LoopbackOutput {
                         self.device_path, e
                     )))
                 })?;
-            set_v4l2_output_format(f.as_raw_fd(), resolution)?;
+            let pf = set_v4l2_output_format(f.as_raw_fd(), resolution)?;
+            self.pixel_format = pf;
             self.device = Some(f);
             self.format_negotiated = true;
         }
@@ -1128,25 +1266,42 @@ impl OutputBackend for V4l2LoopbackOutput {
         if !self.enabled {
             return Ok(());
         }
+        let target_res = self.resolution.unwrap_or(frame.resolution);
         if let Some(dev) = &mut self.device {
-            dev.write_all(&frame.data).map_err(|e| {
-                StudioError::Io(std::io::Error::other(format!(
-                    "v4l2loopback write failed: {}",
-                    e
-                )))
-            })?;
-            dev.flush().map_err(|e| {
-                StudioError::Io(std::io::Error::other(format!(
-                    "v4l2loopback flush failed: {}",
-                    e
-                )))
-            })?;
-            dev.sync_all().map_err(|e| {
-                StudioError::Io(std::io::Error::other(format!(
-                    "v4l2loopback sync failed: {}",
-                    e
-                )))
-            })?;
+            let rescaled_buf;
+            let rgb_slice: &[u8] = if frame.resolution != target_res {
+                rescaled_buf = rescale_rgb24(
+                    &frame.data,
+                    frame.resolution.width as usize,
+                    frame.resolution.height as usize,
+                    target_res.width as usize,
+                    target_res.height as usize,
+                );
+                &rescaled_buf
+            } else {
+                &frame.data
+            };
+            let payload: &[u8] = if self.pixel_format == V4L2_PIX_FMT_YUYV {
+                rgb24_to_yuyv_into(
+                    rgb_slice,
+                    target_res.width as usize,
+                    target_res.height as usize,
+                    &mut self.scratch_yuyv,
+                );
+                &self.scratch_yuyv
+            } else {
+                rgb_slice
+            };
+            match dev.write(payload) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => {
+                    return Err(StudioError::Io(std::io::Error::other(format!(
+                        "v4l2loopback write failed: {}",
+                        e
+                    ))));
+                }
+            }
         }
         Ok(())
     }
@@ -1154,12 +1309,18 @@ impl OutputBackend for V4l2LoopbackOutput {
     fn release(&mut self) {
         if let Some(dev) = &mut self.device {
             let _ = dev.flush();
-            let _ = dev.sync_all();
         }
         self.enabled = false;
         self.resolution = None;
         self.device = None;
         self.format_negotiated = false;
+        self.scratch_yuyv.clear();
+    }
+}
+
+impl Drop for V4l2LoopbackOutput {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -1263,7 +1424,7 @@ pub fn available_output_devices() -> Vec<CaptureDevice> {
 /// camera, else the first real camera on the system. None means "no camera".
 pub fn resolve_capture_device(preferred: Option<&str>) -> Option<CaptureDevice> {
     if let Some(p) = preferred {
-        if std::path::Path::new(p).exists() && !is_loopback_device(p) {
+        if std::path::Path::new(p).exists() && !is_loopback_device(p) && is_v4l2_capture_capable(p) {
             let name = sysfs_video_name(p).unwrap_or_else(|| p.to_string());
             return Some(CaptureDevice {
                 path: p.to_string(),
@@ -1616,6 +1777,7 @@ impl DynamicPipeWireBackend {
             u32,
         ) -> std::os::raw::c_int;
         type PwStreamDequeueBuffer = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+        type PwStreamQueueBuffer = unsafe extern "C" fn(*mut c_void, *mut c_void) -> std::os::raw::c_int;
         type PwStreamDestroy = unsafe extern "C" fn(*mut c_void);
         type PwStreamAddListener =
             unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void, *mut c_void);
@@ -1645,6 +1807,8 @@ impl DynamicPipeWireBackend {
             getsym!(b"pw_stream_connect\0", PwStreamConnect);
         let pw_stream_dequeue_buffer: libloading::Symbol<PwStreamDequeueBuffer> =
             getsym!(b"pw_stream_dequeue_buffer\0", PwStreamDequeueBuffer);
+        let pw_stream_queue_buffer: Option<libloading::Symbol<PwStreamQueueBuffer>> =
+            unsafe { lib.get(b"pw_stream_queue_buffer\0").ok() };
         let pw_stream_destroy: libloading::Symbol<PwStreamDestroy> =
             getsym!(b"pw_stream_destroy\0", PwStreamDestroy);
         let pw_stream_add_listener: Option<libloading::Symbol<PwStreamAddListener>> =
@@ -1693,89 +1857,45 @@ impl DynamicPipeWireBackend {
             )));
         }
 
-        // Build a minimal SPA format pod for video/raw (mediaType=video, mediaSubtype=raw).
-        let mut format_pod: Vec<u8> = Vec::with_capacity(56);
-        // spa_pod header: size, type (SPA_TYPE_Object = 15)
-        format_pod.extend_from_slice(&68u32.to_le_bytes());
-        format_pod.extend_from_slice(&15u32.to_le_bytes());
-        // spa_pod_object_body: object_type (SPA_TYPE_OBJECT_Format = 0x40003), id (SPA_PARAM_EnumFormat = 3)
-        format_pod.extend_from_slice(&0x00040003u32.to_le_bytes());
-        format_pod.extend_from_slice(&3u32.to_le_bytes());
-        // prop mediaType: key=1, flags=0, pod(type=Id=3, size=4), value=SPA_MEDIA_TYPE_video=2
-        format_pod.extend_from_slice(&1u32.to_le_bytes()); // key
-        format_pod.extend_from_slice(&0u32.to_le_bytes()); // flags
-        format_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
-        format_pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
-        format_pod.extend_from_slice(&2u32.to_le_bytes()); // value video
-                                                           // prop mediaSubtype: key=2, flags=0, pod(type=Id, size=4), value=SPA_MEDIA_SUBTYPE_raw=1
-        format_pod.extend_from_slice(&2u32.to_le_bytes()); // key
-        format_pod.extend_from_slice(&0u32.to_le_bytes()); // flags
-        format_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
-        format_pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
-        format_pod.extend_from_slice(&1u32.to_le_bytes()); // value raw
-                                                           // prop video format: key=SPA_FORMAT_VIDEO_format (0x20000), Id, value=SPA_VIDEO_FORMAT_RGB (15)
-        format_pod.extend_from_slice(&0x00020000u32.to_le_bytes()); // key
-        format_pod.extend_from_slice(&0u32.to_le_bytes()); // flags
-        format_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
-        format_pod.extend_from_slice(&3u32.to_le_bytes()); // pod type Id
-        format_pod.extend_from_slice(&15u32.to_le_bytes()); // value RGB
-        while !format_pod.len().is_multiple_of(8) {
-            format_pod.push(0);
-        }
+        // Build a minimal 8-byte-aligned SPA format pod for video/raw.
+        let push_prop_u32 = |pod: &mut Vec<u8>, key: u32, val_type: u32, val: u32| {
+            pod.extend_from_slice(&key.to_le_bytes());
+            pod.extend_from_slice(&0u32.to_le_bytes()); // flags
+            pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
+            pod.extend_from_slice(&val_type.to_le_bytes());
+            pod.extend_from_slice(&val.to_le_bytes());
+            pod.extend_from_slice(&0u32.to_le_bytes()); // 8-byte alignment pad
+        };
+        let mut format_pod: Vec<u8> = Vec::with_capacity(96);
+        format_pod.extend_from_slice(&0u32.to_le_bytes()); // placeholder size
+        format_pod.extend_from_slice(&15u32.to_le_bytes()); // SPA_TYPE_Object
+        format_pod.extend_from_slice(&0x00040003u32.to_le_bytes()); // SPA_TYPE_OBJECT_Format
+        format_pod.extend_from_slice(&3u32.to_le_bytes()); // SPA_PARAM_EnumFormat
+        push_prop_u32(&mut format_pod, 1, 3, 2); // mediaType = video
+        push_prop_u32(&mut format_pod, 2, 3, 1); // mediaSubtype = raw
+        push_prop_u32(&mut format_pod, 0x00020000, 3, 15); // SPA_FORMAT_VIDEO_format = RGB
+        let fmt_body_size = (format_pod.len() - 8) as u32;
+        format_pod[0..4].copy_from_slice(&fmt_body_size.to_le_bytes());
 
-        // Build a SPA_PARAM_Buffers pod proposing explicit buffer allocation.
+        // Build an 8-byte-aligned SPA_PARAM_Buffers pod.
         let width: usize = resolution.width as usize;
         let height: usize = resolution.height as usize;
         let bpp: usize = 3;
         let stride: i32 = (width * bpp) as i32;
         let size: i32 = (stride as usize * height) as i32;
-        let mut buffers_pod: Vec<u8> = Vec::with_capacity(136);
-        // spa_pod header: size=128, type=Object(15)
-        buffers_pod.extend_from_slice(&128u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&15u32.to_le_bytes());
-        // body: object_type=SPA_TYPE_OBJECT_ParamBuffers (0x40004), id=SPA_PARAM_Buffers (5)
-        buffers_pod.extend_from_slice(&0x00040004u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&5u32.to_le_bytes());
-        // helper to push an Int prop
-        // buffers (key=1)
-        buffers_pod.extend_from_slice(&1u32.to_le_bytes()); // key
-        buffers_pod.extend_from_slice(&0u32.to_le_bytes()); // flags
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes()); // pod size
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes()); // pod type Int (SPA_TYPE_Int=4)
-        buffers_pod.extend_from_slice(&4i32.to_le_bytes()); // value: 4 buffers
-                                                            // blocks (key=2)
-        buffers_pod.extend_from_slice(&2u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&0u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&1i32.to_le_bytes()); // 1 block
-                                                            // size (key=3)
-        buffers_pod.extend_from_slice(&3u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&0u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&size.to_le_bytes());
-        // stride (key=4)
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&0u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&stride.to_le_bytes());
-        // align (key=5)
-        buffers_pod.extend_from_slice(&5u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&0u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&8i32.to_le_bytes());
-        // dataType (key=6): mask with MemPtr (1<<0)=1
-        buffers_pod.extend_from_slice(&6u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&0u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&4u32.to_le_bytes());
-        buffers_pod.extend_from_slice(&1i32.to_le_bytes());
-        while !buffers_pod.len().is_multiple_of(8) {
-            buffers_pod.push(0);
-        }
+        let mut buffers_pod: Vec<u8> = Vec::with_capacity(168);
+        buffers_pod.extend_from_slice(&0u32.to_le_bytes()); // placeholder size
+        buffers_pod.extend_from_slice(&15u32.to_le_bytes()); // SPA_TYPE_Object
+        buffers_pod.extend_from_slice(&0x00040004u32.to_le_bytes()); // SPA_TYPE_OBJECT_ParamBuffers
+        buffers_pod.extend_from_slice(&5u32.to_le_bytes()); // SPA_PARAM_Buffers
+        push_prop_u32(&mut buffers_pod, 1, 4, 4); // buffers = 4
+        push_prop_u32(&mut buffers_pod, 2, 4, 1); // blocks = 1
+        push_prop_u32(&mut buffers_pod, 3, 4, size as u32); // size
+        push_prop_u32(&mut buffers_pod, 4, 4, stride as u32); // stride
+        push_prop_u32(&mut buffers_pod, 5, 4, 8); // align = 8
+        push_prop_u32(&mut buffers_pod, 6, 4, 1); // dataType = MemPtr
+        let buf_body_size = (buffers_pod.len() - 8) as u32;
+        buffers_pod[0..4].copy_from_slice(&buf_body_size.to_le_bytes());
 
         let format_ptr = format_pod.as_ptr();
         let buffers_ptr = buffers_pod.as_ptr();
@@ -1807,6 +1927,7 @@ impl DynamicPipeWireBackend {
             removed: Option<unsafe extern "C" fn(*mut c_void)>,
             priv_: *mut c_void,
         }
+        const _: () = assert!(std::mem::size_of::<SpaHook>() == 6 * std::mem::size_of::<usize>());
         #[repr(C)]
         struct PwStreamEvents {
             version: u32,
@@ -1837,7 +1958,7 @@ impl DynamicPipeWireBackend {
             if typ != 15 {
                 return;
             } // SPA_TYPE_Object
-            let end = 8 + size;
+            let end = 8usize.saturating_add(size);
             let mut off = 16usize;
             while off + 16 <= end {
                 let key = u32::from_le_bytes([
@@ -1878,7 +1999,10 @@ impl DynamicPipeWireBackend {
                 if padded == 0 {
                     break;
                 }
-                off += 8 + padded;
+                off = match off.checked_add(8).and_then(|o| o.checked_add(padded)) {
+                    Some(next) => next,
+                    None => break,
+                };
             }
         }
 
@@ -1931,11 +2055,12 @@ impl DynamicPipeWireBackend {
         // Run the main loop briefly to allow the process callback to fire.
         let ml = main_loop as usize;
         let quit_fn: unsafe extern "C" fn(*mut c_void) = *pw_main_loop_quit;
-        std::thread::spawn(move || {
+        let quit_handle = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(150));
             unsafe { quit_fn(ml as *mut c_void) };
         });
         unsafe { pw_main_loop_run(main_loop) };
+        let _ = quit_handle.join();
 
         // Record the negotiated pixel format detected from SPA_PARAM_Format.
         self.pixel_format = detected_pf;
@@ -2001,6 +2126,9 @@ impl DynamicPipeWireBackend {
                         }
                     }
                 }
+            }
+            if let Some(qfn) = &pw_stream_queue_buffer {
+                unsafe { qfn(stream, buf_ptr) };
             }
         }
 
@@ -2298,7 +2426,7 @@ pub fn v4l2_yuyv_to_rgb(src: &[u8], width: usize, height: usize) -> Vec<u8> {
 
 /// Apply a byte offset into a buffer, returning the sliced region (for mmap offset handling).
 pub fn v4l2_apply_offset(buf: &[u8], offset: usize, len: usize) -> &[u8] {
-    if offset + len <= buf.len() {
+    if offset.checked_add(len).is_some_and(|end| end <= buf.len()) {
         &buf[offset..offset + len]
     } else {
         &[]
@@ -2310,10 +2438,20 @@ fn rescale_rgb24(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<
     if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < sw * sh * 3 {
         return out;
     }
+    // Preserve aspect ratio via centered crop when source and destination aspect ratios differ.
+    let (crop_w, crop_h, x0, y0) = if sw * dh > dw * sh {
+        let cw = ((sh * dw) / dh).max(1).min(sw);
+        (cw, sh, (sw - cw) / 2, 0)
+    } else if sw * dh < dw * sh {
+        let ch = ((sw * dh) / dw).max(1).min(sh);
+        (sw, ch, 0, (sh - ch) / 2)
+    } else {
+        (sw, sh, 0, 0)
+    };
     for y in 0..dh {
-        let sy = (y * sh) / dh;
+        let sy = y0 + (y * crop_h) / dh;
         for x in 0..dw {
-            let sx = (x * sw) / dw;
+            let sx = x0 + (x * crop_w) / dw;
             let si = (sy * sw + sx) * 3;
             let di = (y * dw + x) * 3;
             out[di] = src[si];

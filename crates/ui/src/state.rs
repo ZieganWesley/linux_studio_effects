@@ -1,5 +1,5 @@
-use crate::models::HardwareClass;
-use std::collections::HashSet;
+use crate::models::{catalog_models, default_selected_models, HardwareClass, ModelBenchmarkEntry, ModelCategory};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -52,44 +52,84 @@ pub enum AudioSubTab {
     Output,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum UpscaleMode {
-    None,
-    Low,
-    Medium,
-    High,
-    Custom,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UpscaleLevel {
+    #[default]
+    Native,
+    Scale1x,
+    Scale2x,
+    Scale4x,
 }
 
-impl UpscaleMode {
-    pub const ALL: [UpscaleMode; 5] = [
-        UpscaleMode::None,
-        UpscaleMode::Low,
-        UpscaleMode::Medium,
-        UpscaleMode::High,
-        UpscaleMode::Custom,
+impl UpscaleLevel {
+    pub const ALL: [UpscaleLevel; 4] = [
+        UpscaleLevel::Native,
+        UpscaleLevel::Scale1x,
+        UpscaleLevel::Scale2x,
+        UpscaleLevel::Scale4x,
     ];
 
-    pub fn effective_strength(self, custom_value: f32) -> f32 {
+    pub fn scale_factor(self) -> u32 {
         match self {
-            UpscaleMode::None => 0.0,
-            UpscaleMode::Low => 0.25,
-            UpscaleMode::Medium => 0.55,
-            UpscaleMode::High => 0.85,
-            UpscaleMode::Custom => custom_value.clamp(0.0, 1.0),
+            UpscaleLevel::Native => 0,
+            UpscaleLevel::Scale1x => 1,
+            UpscaleLevel::Scale2x => 2,
+            UpscaleLevel::Scale4x => 4,
+        }
+    }
+
+    pub fn target_p(self, native_p: u16) -> u16 {
+        let base = native_p.max(240);
+        match self {
+            UpscaleLevel::Native => base,
+            UpscaleLevel::Scale1x => base.max(720),
+            UpscaleLevel::Scale2x => {
+                if base <= 720 {
+                    1080
+                } else {
+                    (base * 2).min(2160)
+                }
+            }
+            UpscaleLevel::Scale4x => {
+                if base <= 720 {
+                    1440
+                } else {
+                    (base * 3).min(2160)
+                }
+            }
+        }
+    }
+
+    pub fn label_for_native(self, native_p: u16) -> String {
+        match self {
+            UpscaleLevel::Native => format!("Native ({}p) / None", native_p),
+            UpscaleLevel::Scale1x => format!("1x (~{}p AI)", self.target_p(native_p)),
+            UpscaleLevel::Scale2x => format!("2x (~{}p AI)", self.target_p(native_p)),
+            UpscaleLevel::Scale4x => format!("4x (~{}p AI)", self.target_p(native_p)),
         }
     }
 }
 
-impl std::fmt::Display for UpscaleMode {
+impl std::fmt::Display for UpscaleLevel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            UpscaleMode::None => "None",
-            UpscaleMode::Low => "Low",
-            UpscaleMode::Medium => "Medium",
-            UpscaleMode::High => "High",
-            UpscaleMode::Custom => "Custom",
+            UpscaleLevel::Native => "Native / None",
+            UpscaleLevel::Scale1x => "1x (~720p AI)",
+            UpscaleLevel::Scale2x => "2x (~1080p AI)",
+            UpscaleLevel::Scale4x => "4x (~1440p AI)",
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpscaleOption {
+    pub level: UpscaleLevel,
+    pub native_p: u16,
+}
+
+impl std::fmt::Display for UpscaleOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.level.label_for_native(self.native_p))
     }
 }
 
@@ -186,33 +226,45 @@ impl std::fmt::Display for OverlayPosition {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebcamState {
-    pub upscale_mode: UpscaleMode,
-    pub custom_upscale: f32,
-    pub resolution_p: u16,
+    #[serde(default)]
+    pub upscale_level: UpscaleLevel,
+    #[serde(default = "default_native_res_p")]
+    pub native_res_p: u16,
     pub background: BackgroundEffect,
     pub eye_contact: EyeContactMode,
     pub auto_framing: bool,
+    #[serde(default)]
+    pub video_denoise: bool,
+    #[serde(default)]
+    pub ir_fusion: bool,
+}
+
+fn default_native_res_p() -> u16 {
+    720
 }
 
 impl Default for WebcamState {
     fn default() -> Self {
         Self {
-            upscale_mode: UpscaleMode::None,
-            custom_upscale: 0.5,
-            resolution_p: 720,
+            upscale_level: UpscaleLevel::Native,
+            native_res_p: 720,
             background: BackgroundEffect::None,
             eye_contact: EyeContactMode::None,
             auto_framing: false,
+            video_denoise: false,
+            ir_fusion: false,
         }
     }
 }
 
 impl WebcamState {
     pub fn is_active(&self) -> bool {
-        self.upscale_mode != UpscaleMode::None
+        self.upscale_level != UpscaleLevel::Native
             || self.background != BackgroundEffect::None
             || self.eye_contact != EyeContactMode::None
             || self.auto_framing
+            || self.video_denoise
+            || self.ir_fusion
     }
 }
 
@@ -220,6 +272,10 @@ impl WebcamState {
 pub struct AudioInputState {
     pub denoise_mode: DenoiseMode,
     pub custom_strength: f32,
+    #[serde(default)]
+    pub anc_enabled: bool,
+    #[serde(default = "default_anc_strength")]
+    pub anc_strength: f32,
     #[serde(skip)]
     pub is_recording: bool,
     #[serde(skip)]
@@ -228,11 +284,17 @@ pub struct AudioInputState {
     pub is_playing: bool,
 }
 
+fn default_anc_strength() -> f32 {
+    0.7
+}
+
 impl Default for AudioInputState {
     fn default() -> Self {
         Self {
             denoise_mode: DenoiseMode::Auto,
             custom_strength: 0.0,
+            anc_enabled: false,
+            anc_strength: 0.7,
             is_recording: false,
             has_recording: false,
             is_playing: false,
@@ -242,7 +304,7 @@ impl Default for AudioInputState {
 
 impl AudioInputState {
     pub fn is_active(&self) -> bool {
-        self.denoise_mode == DenoiseMode::Auto || self.custom_strength > 0.01
+        self.denoise_mode == DenoiseMode::Auto || self.custom_strength > 0.01 || self.anc_enabled
     }
 
     pub fn effective_strength(&self) -> f32 {
@@ -293,7 +355,9 @@ pub struct SettingsState {
     pub respect_system_boundaries: bool,
     pub debug_logs_enabled: bool,
     pub suspended: bool,
+    pub selected_models: HashMap<ModelCategory, String>,
     pub pressure: BackendPressure,
+    pub virtual_camera_status: Option<String>,
     pub issue_report_status: Option<String>,
 }
 
@@ -310,12 +374,18 @@ pub enum Message {
     CheckModels,
     ModelsChecked(ModelStatusSummary),
     DownloadModels,
+    DownloadModelStep(usize),
+    DownloadModelStepDone(usize, Result<bool, String>),
     ModelsDownloaded(Result<ModelStatusSummary, String>),
+    SkipDownloadToBenchmark,
     ToggleMaster(bool),
     RunBenchmark,
     BenchmarkStep(usize),
     BenchmarkStepDone(usize, BackendCapabilities),
+    BenchmarkModelStep(usize),
+    BenchmarkModelStepDone(usize, ModelBenchmarkEntry),
     BenchmarkFinished(Vec<BackendCapabilities>),
+    NativeResProbed(u16),
 
     // Navigation
     SelectMainTab(MainTab),
@@ -323,16 +393,20 @@ pub enum Message {
     SelectAudioSubTab(AudioSubTab),
 
     // Webcam
-    SetUpscaleMode(UpscaleMode),
-    SetCustomUpscale(f32),
-    SetResolution(u16),
+    SetUpscaleLevel(UpscaleLevel),
     SetBackgroundEffect(BackgroundEffect),
     SetEyeContact(EyeContactMode),
     ToggleAutoFraming(bool),
+    ToggleVideoDenoise(bool),
+    ToggleIrFusion(bool),
+    EnableVirtualCamera,
+    VirtualCameraResult(Result<String, String>),
 
     // Audio Input
     SetDenoiseMode(DenoiseMode),
     SetDenoiseStrength(f32),
+    ToggleAnc(bool),
+    SetAncStrength(f32),
     ToggleRecord,
     PlaybackRecorded,
 
@@ -346,6 +420,10 @@ pub enum Message {
 
     // Settings
     SelectHardwareClass(HardwareClass),
+    SelectCategoryModel(ModelCategory, String),
+    MasterApplyModels,
+    RemoveUnusedModels,
+    ModelsRemoved(Result<ModelStatusSummary, String>),
     RefreshHardwareEndpoints,
     HardwareEndpointsLoaded(HardwareEndpoints),
     SelectInputCamera(String),
@@ -366,7 +444,8 @@ pub enum Message {
     ReportIssue,
 
     // Telemetry / Live Preview ticks
-    ToggleLivePreview,
+    ToggleVideoPreview,
+    ToggleAudioPreview,
     TickPreview,
     PreviewFrameReady(Option<PreviewFrame>),
     TickWaveform,
@@ -387,12 +466,18 @@ pub struct StudioState {
     pub theme_tokens: NativeThemeTokens,
     pub model_status: ModelStatusSummary,
     pub downloading_models: bool,
+    pub download_progress: f32,
+    pub download_current_model: Option<String>,
+    pub download_queue: Vec<(String, String)>,
     pub model_download_error: Option<String>,
     pub benchmark_running: bool,
     pub benchmark_current: Option<ComputeBackend>,
+    pub benchmark_current_model: Option<(ModelCategory, String, ComputeBackend)>,
     pub benchmark_progress: f32,
     pub benchmark_results: Vec<BackendCapabilities>,
-    pub preview_enabled: bool,
+    pub benchmark_model_results: Vec<ModelBenchmarkEntry>,
+    pub video_preview_enabled: bool,
+    pub audio_preview_enabled: bool,
     pub preview_handle: Option<image::Handle>,
     pub waveform: Vec<WaveformSample>,
     pub debug_logs: Vec<String>,
@@ -422,6 +507,7 @@ impl StudioState {
                 studio_cameras: vec![config.studio_camera.clone()],
                 input_mics: vec![config.input_mic.clone()],
                 studio_mics: vec![config.studio_mic.clone()],
+                ..Default::default()
             },
             video_device: config.video_device.clone(),
             audio_device: config.audio_device.clone(),
@@ -432,7 +518,13 @@ impl StudioState {
             respect_system_boundaries: config.respect_system_boundaries,
             debug_logs_enabled: config.debug_logs_enabled,
             suspended: false,
+            selected_models: if config.selected_models.is_empty() {
+                default_selected_models(&config.capabilities, &config.model_benchmarks)
+            } else {
+                config.selected_models.clone()
+            },
             pressure: BackendPressure::default(),
+            virtual_camera_status: None,
             issue_report_status: None,
         };
 
@@ -448,12 +540,18 @@ impl StudioState {
             theme_tokens: NativeThemeTokens::default(),
             model_status: ModelStatusSummary::default(),
             downloading_models: false,
+            download_progress: 0.0,
+            download_current_model: None,
+            download_queue: Vec::new(),
             model_download_error: None,
             benchmark_running: false,
             benchmark_current: None,
+            benchmark_current_model: None,
             benchmark_progress: 0.0,
             benchmark_results: Vec::new(),
-            preview_enabled: true,
+            benchmark_model_results: Vec::new(),
+            video_preview_enabled: false,
+            audio_preview_enabled: false,
             preview_handle: None,
             waveform: Vec::new(),
             debug_logs: Vec::new(),
@@ -513,35 +611,13 @@ impl StudioState {
             .unwrap_or_else(|| vec![720, 1080])
     }
 
-    pub fn supported_upscale_modes(&self) -> Vec<UpscaleMode> {
-        let tier = self
-            .active_video_capabilities()
-            .map(|c| c.max_upscale_tier)
-            .unwrap_or(4);
-        match tier {
-            0 => vec![UpscaleMode::None],
-            1 => vec![UpscaleMode::None, UpscaleMode::Low],
-            2 => vec![UpscaleMode::None, UpscaleMode::Low, UpscaleMode::Medium],
-            3 => vec![
-                UpscaleMode::None,
-                UpscaleMode::Low,
-                UpscaleMode::Medium,
-                UpscaleMode::High,
-            ],
-            _ => UpscaleMode::ALL.to_vec(),
-        }
+    pub fn supported_upscale_levels(&self) -> Vec<UpscaleLevel> {
+        UpscaleLevel::ALL.to_vec()
     }
 
     fn clamp_webcam_to_capabilities(&mut self) {
-        let res = self.supported_resolutions();
-        if let Some(&min_p) = res.first() {
-            if self.config.webcam.resolution_p < min_p || !res.contains(&self.config.webcam.resolution_p) {
-                self.config.webcam.resolution_p = min_p;
-            }
-        }
-        let modes = self.supported_upscale_modes();
-        if !modes.contains(&self.config.webcam.upscale_mode) {
-            self.config.webcam.upscale_mode = *modes.last().unwrap_or(&UpscaleMode::None);
+        if self.config.webcam.native_res_p < 240 {
+            self.config.webcam.native_res_p = 720;
         }
     }
 
@@ -557,7 +633,10 @@ impl StudioState {
         }
         let mut parts = Vec::new();
         if self.config.webcam.is_active() {
-            parts.push(format!("Webcam ({}p)", self.config.webcam.resolution_p));
+            parts.push(format!(
+                "Webcam ({}p)",
+                self.config.webcam.upscale_level.target_p(self.config.webcam.native_res_p)
+            ));
         }
         if self.config.audio_input.is_active() {
             let pct = (self.config.audio_input.effective_strength() * 100.0).round() as u8;
@@ -642,20 +721,66 @@ impl StudioState {
                 Task::none()
             }
             Message::DownloadModels => {
+                let queue: Vec<(String, String)> = self
+                    .model_status
+                    .models
+                    .iter()
+                    .filter(|m| !m.present)
+                    .map(|m| (m.id.clone(), m.feature_name.clone()))
+                    .collect();
+                if queue.is_empty() {
+                    return Task::done(Message::SkipDownloadToBenchmark);
+                }
                 self.downloading_models = true;
+                self.download_progress = 0.0;
+                self.download_queue = queue;
+                self.download_current_model = self.download_queue.first().map(|(_, n)| n.clone());
                 self.model_download_error = None;
                 self.push_log("Downloading missing Studio models");
+                Task::done(Message::DownloadModelStep(0))
+            }
+            Message::DownloadModelStep(idx) => {
+                if idx >= self.download_queue.len() {
+                    return Task::perform(
+                        async move { Ok(backend.lock().await.check_models()) },
+                        Message::ModelsDownloaded,
+                    );
+                }
+                let (model_id, model_name) = self.download_queue[idx].clone();
+                self.download_current_model = Some(model_name);
                 Task::perform(
-                    async move { backend.lock().await.download_missing_models() },
-                    Message::ModelsDownloaded,
+                    async move {
+                        let res = backend.lock().await.download_single_model(&model_id);
+                        (idx, res)
+                    },
+                    |(i, res)| Message::DownloadModelStepDone(i, res),
                 )
+            }
+            Message::DownloadModelStepDone(idx, res) => {
+                if let Err(e) = res {
+                    self.model_download_error = Some(e.clone());
+                    self.push_log(format!("Model download warning: {e}"));
+                }
+                let total = self.download_queue.len().max(1) as f32;
+                self.download_progress = (idx + 1) as f32 / total;
+                let next = idx + 1;
+                if next < self.download_queue.len() {
+                    Task::done(Message::DownloadModelStep(next))
+                } else {
+                    Task::perform(
+                        async move { Ok(backend.lock().await.check_models()) },
+                        Message::ModelsDownloaded,
+                    )
+                }
             }
             Message::ModelsDownloaded(result) => {
                 self.downloading_models = false;
+                self.download_current_model = None;
+                self.download_progress = 1.0;
                 match result {
                     Ok(summary) => {
                         self.model_status = summary;
-                        self.push_log("All Studio models downloaded");
+                        self.push_log("Studio model download check finished");
                         if self.route == AppRoute::Benchmark && !self.config.benchmark_completed {
                             return Task::done(Message::RunBenchmark);
                         }
@@ -667,27 +792,58 @@ impl StudioState {
                 }
                 Task::none()
             }
+            Message::SkipDownloadToBenchmark => {
+                self.downloading_models = false;
+                self.config.benchmark_completed = false;
+                self.route = AppRoute::Benchmark;
+                Task::done(Message::RunBenchmark)
+            }
             Message::TrayCommand(TrayCommand::OpenOrToggle) | Message::OpenMainWindow => {
                 if let Some(id) = self.main_window {
                     return window::gain_focus(id);
                 }
                 // Respect native DE window decorations; intercept CloseRequested for background mode
+                let app_icon = iced::window::icon::from_rgba(
+                    crate::tray::render_app_icon_rgba(64, self.theme_tokens.is_dark),
+                    64,
+                    64,
+                )
+                .ok();
                 let (id, open_task) = window::open(window::Settings {
                     size: iced::Size::new(540.0, 720.0),
                     min_size: Some(iced::Size::new(480.0, 600.0)),
                     decorations: true,
                     exit_on_close_request: false,
-                    resizable: true,
+                    resizable: false,
+                    icon: app_icon,
+                    platform_specific: iced::window::settings::PlatformSpecific {
+                        application_id: "studio-effects-ui".to_string(),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 });
                 self.main_window = Some(id);
                 self.push_log("Opened main window");
 
                 let b_open = backend.clone();
+                let in_cam = self.settings.input_camera.clone();
+                let out_cam = self.settings.studio_camera.clone();
+                let in_mic = self.settings.input_mic.clone();
+                let out_mic = self.settings.studio_mic.clone();
+                let vid_dev = self.settings.video_device.clone();
+                let aud_dev = self.settings.audio_device.clone();
                 let open_hw = Task::perform(
                     async move {
                         let mut b = b_open.lock().await;
                         b.set_window_open(true);
+                        b.set_video_device(&vid_dev);
+                        b.set_audio_device(&aud_dev);
+                        b.set_studio_hardware(
+                            Some(&in_cam),
+                            Some(&out_cam),
+                            Some(&in_mic),
+                            Some(&out_mic),
+                        );
                         b.list_hardware_endpoints()
                     },
                     Message::HardwareEndpointsLoaded,
@@ -736,13 +892,20 @@ impl StudioState {
                         window::Event::CloseRequested => {
                             if self.settings.run_in_background {
                                 self.main_window = None;
+                                self.video_preview_enabled = false;
+                                self.audio_preview_enabled = false;
+                                self.preview_handle = None;
+                                self.waveform.clear();
                                 self.push_log("Window closed to background tray (waiting for active Studio hardware)");
                                 return Task::batch([
                                     window::close(id),
                                     self.sync_privacy_indicator(),
                                     Task::perform(
                                         async move {
-                                            backend.lock().await.set_window_open(false);
+                                            let mut b = backend.lock().await;
+                                            b.set_video_preview_enabled(false);
+                                            b.set_audio_preview_enabled(false);
+                                            b.set_window_open(false);
                                         },
                                         |_| Message::Noop,
                                     ),
@@ -753,13 +916,20 @@ impl StudioState {
                         }
                         window::Event::Unfocused if self.settings.run_in_background => {
                             self.main_window = None;
+                            self.video_preview_enabled = false;
+                            self.audio_preview_enabled = false;
+                            self.preview_handle = None;
+                            self.waveform.clear();
                             self.push_log("Window unfocused; minimized to tray (waiting for active Studio hardware)");
                             return Task::batch([
                                 window::close(id),
                                 self.sync_privacy_indicator(),
                                 Task::perform(
                                     async move {
-                                        backend.lock().await.set_window_open(false);
+                                        let mut b = backend.lock().await;
+                                        b.set_video_preview_enabled(false);
+                                        b.set_audio_preview_enabled(false);
+                                        b.set_window_open(false);
                                     },
                                     |_| Message::Noop,
                                 ),
@@ -767,11 +937,18 @@ impl StudioState {
                         }
                         window::Event::Closed => {
                             self.main_window = None;
+                            self.video_preview_enabled = false;
+                            self.audio_preview_enabled = false;
+                            self.preview_handle = None;
+                            self.waveform.clear();
                             return Task::batch([
                                 self.sync_privacy_indicator(),
                                 Task::perform(
                                     async move {
-                                        backend.lock().await.set_window_open(false);
+                                        let mut b = backend.lock().await;
+                                        b.set_video_preview_enabled(false);
+                                        b.set_audio_preview_enabled(false);
+                                        b.set_window_open(false);
                                     },
                                     |_| Message::Noop,
                                 ),
@@ -785,23 +962,33 @@ impl StudioState {
             Message::RunBenchmark => {
                 self.benchmark_running = true;
                 self.benchmark_results.clear();
+                self.benchmark_model_results.clear();
                 self.benchmark_progress = 0.0;
                 self.benchmark_current = Some(ComputeBackend::ALL[0]);
-                self.push_log("Started hardware benchmark");
+                self.benchmark_current_model = None;
+                self.push_log("Started hardware & model benchmark");
                 Task::batch([
                     Task::done(Message::TickPressure),
+                    Task::perform(
+                        async move { backend.lock().await.probe_camera_native_p() },
+                        Message::NativeResProbed,
+                    ),
                     Task::done(Message::BenchmarkStep(0)),
                 ])
             }
+            Message::NativeResProbed(native_p) => {
+                self.config.webcam.native_res_p = native_p.max(240);
+                Task::none()
+            }
             Message::BenchmarkStep(idx) => {
                 if idx >= ComputeBackend::ALL.len() {
-                    return Task::done(Message::BenchmarkFinished(self.benchmark_results.clone()));
+                    return Task::done(Message::BenchmarkModelStep(0));
                 }
                 let target = ComputeBackend::ALL[idx];
                 self.benchmark_current = Some(target);
                 Task::perform(
                     async move {
-                        tokio::time::sleep(Duration::from_millis(180)).await;
+                        tokio::time::sleep(Duration::from_millis(120)).await;
                         let mut guard = backend.lock().await;
                         (idx, guard.probe_single_backend(target))
                     },
@@ -810,7 +997,8 @@ impl StudioState {
             }
             Message::BenchmarkStepDone(idx, cap) => {
                 self.benchmark_results.push(cap);
-                self.benchmark_progress = (idx + 1) as f32 / ComputeBackend::ALL.len() as f32;
+                let total_steps = (ComputeBackend::ALL.len() + catalog_models().len()).max(1) as f32;
+                self.benchmark_progress = (idx + 1) as f32 / total_steps;
                 let next = idx + 1;
                 if next < ComputeBackend::ALL.len() {
                     Task::batch([
@@ -818,12 +1006,48 @@ impl StudioState {
                         Task::done(Message::BenchmarkStep(next)),
                     ])
                 } else {
+                    Task::done(Message::BenchmarkModelStep(0))
+                }
+            }
+            Message::BenchmarkModelStep(idx) => {
+                let models = catalog_models();
+                if idx >= models.len() {
+                    return Task::done(Message::BenchmarkFinished(self.benchmark_results.clone()));
+                }
+                let spec = &models[idx];
+                self.benchmark_current = Some(spec.backend);
+                self.benchmark_current_model = Some((spec.category, spec.name.to_string(), spec.backend));
+                let caps = self.benchmark_results.clone();
+                Task::perform(
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        let mut guard = backend.lock().await;
+                        (idx, guard.benchmark_single_model(&catalog_models()[idx], &caps))
+                    },
+                    |(i, entry)| Message::BenchmarkModelStepDone(i, entry),
+                )
+            }
+            Message::BenchmarkModelStepDone(idx, entry) => {
+                self.benchmark_model_results.push(entry);
+                let total_steps = (ComputeBackend::ALL.len() + catalog_models().len()).max(1) as f32;
+                self.benchmark_progress =
+                    (ComputeBackend::ALL.len() + idx + 1) as f32 / total_steps;
+                let next = idx + 1;
+                if next < catalog_models().len() {
+                    Task::batch([
+                        Task::done(Message::TickPressure),
+                        Task::done(Message::BenchmarkModelStep(next)),
+                    ])
+                } else {
                     Task::done(Message::BenchmarkFinished(self.benchmark_results.clone()))
                 }
             }
             Message::BenchmarkFinished(caps) => {
                 self.benchmark_running = false;
+                self.benchmark_current = None;
+                self.benchmark_current_model = None;
                 self.config.capabilities = caps;
+                self.config.model_benchmarks = self.benchmark_model_results.clone();
                 self.config.benchmark_completed = true;
                 if let Some(best) = self
                     .config
@@ -837,50 +1061,92 @@ impl StudioState {
                     self.settings.audio_device = dev;
                     self.settings.video_expanded.insert(best.backend);
                     self.settings.audio_expanded.insert(best.backend);
-                    self.config.apply_settings(&self.settings);
                 }
+                self.settings.selected_models = default_selected_models(
+                    &self.config.capabilities,
+                    &self.config.model_benchmarks,
+                );
+                self.config.apply_settings(&self.settings);
                 self.clamp_webcam_to_capabilities();
                 let _ = self.config.save();
-                self.push_log("Hardware benchmark completed");
+                self.push_log("Hardware & model benchmark completed");
                 self.route = AppRoute::Main;
                 let vdev = self.settings.video_device.clone();
                 let adev = self.settings.audio_device.clone();
+                let sel = self.settings.selected_models.clone();
                 Task::perform(
                     async move {
                         let mut b = backend.lock().await;
                         b.set_video_device(&vdev);
                         b.set_audio_device(&adev);
+                        b.apply_selected_models(&sel);
                     },
                     |_| Message::TickPressure,
                 )
             }
             Message::SelectMainTab(tab) => {
-                self.main_tab = tab;
-                if tab == MainTab::Settings {
-                    return Task::done(Message::CheckModels);
+                let mut tasks = Vec::new();
+                if tab != MainTab::Video && self.video_preview_enabled {
+                    self.video_preview_enabled = false;
+                    self.preview_handle = None;
+                    let b = backend.clone();
+                    tasks.push(Task::perform(
+                        async move { b.lock().await.set_video_preview_enabled(false); },
+                        |_| Message::Noop,
+                    ));
                 }
-                Task::none()
+                if tab != MainTab::Audio && self.audio_preview_enabled {
+                    self.audio_preview_enabled = false;
+                    self.waveform.clear();
+                    let b = backend.clone();
+                    tasks.push(Task::perform(
+                        async move { b.lock().await.set_audio_preview_enabled(false); },
+                        |_| Message::Noop,
+                    ));
+                }
+                self.main_tab = tab;
+                tasks.push(self.sync_privacy_indicator());
+                if tab == MainTab::Settings {
+                    tasks.push(Task::done(Message::CheckModels));
+                }
+                Task::batch(tasks)
             }
             Message::SelectVideoSubTab(sub) => {
+                let mut tasks = Vec::new();
+                if sub != self.video_sub_tab && self.video_preview_enabled {
+                    self.video_preview_enabled = false;
+                    self.preview_handle = None;
+                    let b = backend.clone();
+                    tasks.push(Task::perform(
+                        async move { b.lock().await.set_video_preview_enabled(false); },
+                        |_| Message::Noop,
+                    ));
+                    tasks.push(self.sync_privacy_indicator());
+                }
                 self.video_sub_tab = sub;
-                Task::none()
+                Task::batch(tasks)
             }
             Message::SelectAudioSubTab(sub) => {
+                let mut tasks = Vec::new();
+                if sub != self.audio_sub_tab && self.audio_preview_enabled {
+                    self.audio_preview_enabled = false;
+                    self.waveform.clear();
+                    let b = backend.clone();
+                    tasks.push(Task::perform(
+                        async move { b.lock().await.set_audio_preview_enabled(false); },
+                        |_| Message::Noop,
+                    ));
+                    tasks.push(self.sync_privacy_indicator());
+                }
                 self.audio_sub_tab = sub;
-                Task::none()
+                Task::batch(tasks)
             }
-            Message::SetUpscaleMode(mode) => {
-                self.config.webcam.upscale_mode = mode;
-                self.push_log(format!("Webcam upscale -> {mode}"));
-                self.sync_webcam(backend)
-            }
-            Message::SetCustomUpscale(v) => {
-                self.config.webcam.custom_upscale = v;
-                self.sync_webcam(backend)
-            }
-            Message::SetResolution(p) => {
-                self.config.webcam.resolution_p = p;
-                self.push_log(format!("Webcam resolution -> {p}p"));
+            Message::SetUpscaleLevel(level) => {
+                self.config.webcam.upscale_level = level;
+                self.push_log(format!(
+                    "Webcam AI upscale -> {}",
+                    level.label_for_native(self.config.webcam.native_res_p)
+                ));
                 self.sync_webcam(backend)
             }
             Message::SetBackgroundEffect(bg) => {
@@ -898,6 +1164,37 @@ impl StudioState {
                 self.push_log(format!("Auto framing -> {enabled}"));
                 self.sync_webcam(backend)
             }
+            Message::ToggleVideoDenoise(enabled) => {
+                self.config.webcam.video_denoise = enabled;
+                self.push_log(format!("Video denoise -> {enabled}"));
+                self.sync_webcam(backend)
+            }
+            Message::ToggleIrFusion(enabled) => {
+                self.config.webcam.ir_fusion = enabled;
+                self.push_log(format!("Dual-camera IR fusion -> {enabled}"));
+                self.sync_webcam(backend)
+            }
+            Message::EnableVirtualCamera => {
+                self.settings.virtual_camera_status = Some("Loading v4l2loopback...".to_string());
+                Task::perform(
+                    async move { backend.lock().await.enable_virtual_camera() },
+                    Message::VirtualCameraResult,
+                )
+            }
+            Message::VirtualCameraResult(res) => {
+                match res {
+                    Ok(msg) => {
+                        self.settings.virtual_camera_status = Some(msg.clone());
+                        self.push_log(msg);
+                        return Task::done(Message::RefreshHardwareEndpoints);
+                    }
+                    Err(err) => {
+                        self.settings.virtual_camera_status = Some(err.clone());
+                        self.push_log(err);
+                    }
+                }
+                Task::none()
+            }
             Message::SetDenoiseMode(mode) => {
                 self.config.audio_input.denoise_mode = mode;
                 self.push_log(format!("Mic denoise -> {mode}"));
@@ -906,6 +1203,20 @@ impl StudioState {
             Message::SetDenoiseStrength(strength) => {
                 self.config.audio_input.custom_strength = strength;
                 self.sync_audio_input(backend)
+            }
+            Message::ToggleAnc(enabled) => {
+                if enabled && !self.settings.endpoints.anc_eligible {
+                    self.config.audio_input.anc_enabled = false;
+                    self.push_log("ANC blocked: requires inbuilt mic + separate headset/earphone");
+                    return Task::none();
+                }
+                self.config.audio_input.anc_enabled = enabled;
+                self.push_log(format!("Software ANC -> {enabled}"));
+                self.sync_anc(backend)
+            }
+            Message::SetAncStrength(strength) => {
+                self.config.audio_input.anc_strength = strength;
+                self.sync_anc(backend)
             }
             Message::ToggleRecord => {
                 let starting = !self.config.audio_input.is_recording;
@@ -975,8 +1286,22 @@ impl StudioState {
                 Message::HardwareEndpointsLoaded,
             ),
             Message::HardwareEndpointsLoaded(endpoints) => {
+                let mut tasks = Vec::new();
+                if !endpoints.anc_eligible && self.config.audio_input.anc_enabled {
+                    self.config.audio_input.anc_enabled = false;
+                    self.push_log("ANC disabled: requires inbuilt mic + separate headset/earphone");
+                    tasks.push(self.sync_anc(backend.clone()));
+                }
+                if !endpoints.has_dual_ir_camera && self.config.webcam.ir_fusion {
+                    self.config.webcam.ir_fusion = false;
+                    tasks.push(self.sync_webcam(backend.clone()));
+                }
                 self.settings.endpoints = endpoints;
-                Task::none()
+                if tasks.is_empty() {
+                    Task::none()
+                } else {
+                    Task::batch(tasks)
+                }
             }
             Message::SelectInputCamera(cam) => {
                 self.settings.input_camera = cam;
@@ -998,15 +1323,46 @@ impl StudioState {
                 self.settings.hardware_class = class;
                 self.config.apply_settings(&self.settings);
                 let _ = self.config.save();
-                self.push_log(format!("Hardware scale set to {}", class.label()));
+                Task::none()
+            }
+            Message::SelectCategoryModel(cat, model_id) => {
+                self.settings.selected_models.insert(cat, model_id);
+                Task::none()
+            }
+            Message::MasterApplyModels => {
+                self.config.apply_settings(&self.settings);
+                let _ = self.config.save();
+                let sel = self.settings.selected_models.clone();
+                self.push_log("Applied selected AI models across backends");
                 Task::perform(
                     async move {
                         let mut b = backend.lock().await;
-                        b.set_hardware_class(class);
+                        b.apply_selected_models(&sel);
                         b.check_models()
                     },
                     Message::ModelsChecked,
                 )
+            }
+            Message::RemoveUnusedModels => {
+                let sel = self.settings.selected_models.clone();
+                self.push_log("Removing unused models from disk");
+                Task::perform(
+                    async move { backend.lock().await.remove_unused_models(&sel) },
+                    Message::ModelsRemoved,
+                )
+            }
+            Message::ModelsRemoved(result) => {
+                match result {
+                    Ok(summary) => {
+                        self.model_status = summary;
+                        self.push_log("Unused models removed");
+                    }
+                    Err(e) => {
+                        self.model_download_error = Some(e.clone());
+                        self.push_log(format!("Failed to remove unused models: {e}"));
+                    }
+                }
+                Task::none()
             }
             Message::ToggleVideoBackendNode(b) => {
                 if !self.settings.video_expanded.remove(&b) {
@@ -1113,28 +1469,55 @@ impl StudioState {
                 }
                 Task::none()
             }
-            Message::ToggleLivePreview => {
-                self.preview_enabled = !self.preview_enabled;
-                let enabled = self.preview_enabled;
+            Message::ToggleVideoPreview => {
+                self.video_preview_enabled = !self.video_preview_enabled;
+                let enabled = self.video_preview_enabled;
                 if !enabled {
                     self.preview_handle = None;
                 }
                 self.push_log(if enabled {
-                    "Live preview enabled"
+                    "Video live preview enabled"
                 } else {
-                    "Live preview paused"
+                    "Video live preview paused"
                 });
                 Task::batch([
                     self.sync_privacy_indicator(),
                     Task::perform(
                         async move {
-                            backend.lock().await.set_preview_enabled(enabled);
+                            backend.lock().await.set_video_preview_enabled(enabled);
                         },
                         move |_| {
                             if enabled {
                                 Message::TickPreview
                             } else {
+                                Message::Noop
+                            }
+                        },
+                    ),
+                ])
+            }
+            Message::ToggleAudioPreview => {
+                self.audio_preview_enabled = !self.audio_preview_enabled;
+                let enabled = self.audio_preview_enabled;
+                if !enabled {
+                    self.waveform.clear();
+                }
+                self.push_log(if enabled {
+                    "Audio live preview enabled"
+                } else {
+                    "Audio live preview paused"
+                });
+                Task::batch([
+                    self.sync_privacy_indicator(),
+                    Task::perform(
+                        async move {
+                            backend.lock().await.set_audio_preview_enabled(enabled);
+                        },
+                        move |_| {
+                            if enabled {
                                 Message::TickWaveform
+                            } else {
+                                Message::Noop
                             }
                         },
                     ),
@@ -1217,10 +1600,10 @@ impl StudioState {
 
     fn sync_privacy_indicator(&self) -> Task<Message> {
         let camera_active = !self.settings.suspended
-            && ((self.main_window.is_some() && self.preview_enabled)
+            && ((self.main_window.is_some() && self.video_preview_enabled)
                 || (self.config.master_enabled && self.config.webcam.is_active()));
         let mic_active = !self.settings.suspended
-            && ((self.main_window.is_some() && self.preview_enabled)
+            && ((self.main_window.is_some() && self.audio_preview_enabled)
                 || (self.config.master_enabled && self.config.audio_input.is_active()));
         Task::perform(
             sync_hardware_privacy_indicator(camera_active, mic_active),
@@ -1230,7 +1613,6 @@ impl StudioState {
 
     fn sync_webcam<B: StudioBackend + 'static>(&self, backend: Arc<Mutex<B>>) -> Task<Message> {
         let cam = self.config.webcam.clone();
-        let strength = cam.upscale_mode.effective_strength(cam.custom_upscale);
         let _ = self.config.save();
         self.refresh_tray();
         Task::batch([
@@ -1238,14 +1620,32 @@ impl StudioState {
             Task::perform(
                 async move {
                     backend.lock().await.apply_webcam_settings(
-                        strength,
-                        cam.resolution_p,
+                        cam.upscale_level,
+                        cam.native_res_p,
                         cam.background,
                         cam.eye_contact,
                         cam.auto_framing,
+                        cam.video_denoise,
+                        cam.ir_fusion,
                     );
                 },
                 |_| Message::TickPreview,
+            ),
+        ])
+    }
+
+    fn sync_anc<B: StudioBackend + 'static>(&self, backend: Arc<Mutex<B>>) -> Task<Message> {
+        let enabled = self.config.audio_input.anc_enabled;
+        let strength = self.config.audio_input.anc_strength;
+        let _ = self.config.save();
+        self.refresh_tray();
+        Task::batch([
+            self.sync_privacy_indicator(),
+            Task::perform(
+                async move {
+                    backend.lock().await.apply_anc_settings(enabled, strength);
+                },
+                |_| Message::TickWaveform,
             ),
         ])
     }
@@ -1298,14 +1698,14 @@ impl StudioState {
 
         if self.main_window.is_some() && self.route == AppRoute::Main {
             match (self.main_tab, self.video_sub_tab, self.audio_sub_tab) {
-                (MainTab::Video, VideoSubTab::Webcam, _) if self.preview_enabled => {
+                (MainTab::Video, VideoSubTab::Webcam, _) if self.video_preview_enabled => {
                     subs.push(
                         iced::time::every(Duration::from_millis(66))
                             .map(|_| Message::TickPreview),
                     );
                 }
                 (MainTab::Audio, _, AudioSubTab::Input)
-                    if self.preview_enabled
+                    if self.audio_preview_enabled
                         || self.config.audio_input.is_recording
                         || self.config.audio_input.is_playing =>
                 {

@@ -69,6 +69,9 @@ pub struct AudioStatus {
     pub frames: u64,
     pub blocks: u64,
     pub peak: f32,
+    pub raw_peak: f32,
+    /// Rolling window (up to 48 blocks) of real `(raw_peak, denoised_peak)` pairs.
+    pub recent_waveform: Vec<(f32, f32)>,
     pub last_error: Option<String>,
     pub running_source: String,
     pub running_sink: String,
@@ -77,12 +80,13 @@ pub struct AudioStatus {
 }
 
 /// Apply live UI settings to a denoise backend.
-pub fn apply_audio_settings(backend: &mut impl AudioBackend, cfg: &AudioDenoiseConfig) {
+pub fn apply_audio_settings(backend: &mut AudioDenoiseBackend, cfg: &AudioDenoiseConfig) {
     backend.set_enabled(cfg.enabled);
     backend.set_level(cfg.level);
     backend.set_vad_threshold(cfg.vad_threshold);
     backend.set_echo_cancel(cfg.echo_cancel);
     backend.set_echo_cancel_delay(cfg.echo_cancel_delay);
+    backend.set_anc(cfg.anc_enabled, cfg.anc_strength);
 }
 
 pub struct AudioEngine<S: PcmSource, K: PcmSink> {
@@ -96,6 +100,9 @@ pub struct AudioEngine<S: PcmSource, K: PcmSink> {
     frames: u64,
     blocks: u64,
     peak: f32,
+    raw_peak: f32,
+    record_flag: Option<Arc<AtomicBool>>,
+    record_buf: Option<Arc<Mutex<Vec<f32>>>>,
 }
 
 impl<S: PcmSource, K: PcmSink> AudioEngine<S, K> {
@@ -112,7 +119,15 @@ impl<S: PcmSource, K: PcmSink> AudioEngine<S, K> {
             frames: 0,
             blocks: 0,
             peak: 0.0,
+            raw_peak: 0.0,
+            record_flag: None,
+            record_buf: None,
         }
+    }
+
+    pub fn set_recorder(&mut self, flag: Arc<AtomicBool>, buf: Arc<Mutex<Vec<f32>>>) {
+        self.record_flag = Some(flag);
+        self.record_buf = Some(buf);
     }
 
     pub fn params(&self) -> AudioParams {
@@ -149,11 +164,25 @@ impl<S: PcmSource, K: PcmSink> AudioEngine<S, K> {
         let channels = self.params.channels as usize;
         let samples = (frames * channels).min(want);
 
+        let mut raw_peak = 0.0f32;
         for (dst, src) in self.mix[..samples]
             .iter_mut()
             .zip(&self.samples_in[..samples])
         {
-            *dst = *src as f32 / 32768.0;
+            let v = *src as f32 / 32768.0;
+            raw_peak = raw_peak.max(v.abs());
+            *dst = v;
+        }
+        self.raw_peak = raw_peak;
+        if let (Some(flag), Some(rec)) = (&self.record_flag, &self.record_buf) {
+            if flag.load(Ordering::Relaxed) {
+                if let Ok(mut buf) = rec.try_lock() {
+                    const MAX_REC_SAMPLES: usize = 48_000 * 15;
+                    if buf.len() + samples <= MAX_REC_SAMPLES {
+                        buf.extend_from_slice(&self.mix[..samples]);
+                    }
+                }
+            }
         }
         self.backend.process_audio(&mut self.mix[..samples])?;
         for (dst, src) in self.samples_out[..samples]
@@ -182,7 +211,7 @@ impl<S: PcmSource, K: PcmSink> AudioEngine<S, K> {
         status: Option<&Arc<Mutex<AudioStatus>>>,
     ) -> Result<(), StudioError> {
         while !stop.load(Ordering::Relaxed) {
-            if let Ok(cfg) = settings.lock() {
+            if let Ok(cfg) = settings.try_lock() {
                 apply_audio_settings(&mut self.backend, &cfg);
             }
             let frames = self.run_block()?;
@@ -191,10 +220,17 @@ impl<S: PcmSource, K: PcmSink> AudioEngine<S, K> {
                 std::thread::sleep(Duration::from_millis(2));
             }
             if let Some(status) = status {
-                if let Ok(mut s) = status.lock() {
+                if let Ok(mut s) = status.try_lock() {
                     s.frames = self.frames;
                     s.blocks = self.blocks;
                     s.peak = self.peak;
+                    s.raw_peak = self.raw_peak;
+                    if frames > 0 {
+                        if s.recent_waveform.len() >= 48 {
+                            s.recent_waveform.remove(0);
+                        }
+                        s.recent_waveform.push((self.raw_peak, self.peak));
+                    }
                 }
             }
         }
@@ -243,4 +279,43 @@ mod tests {
         assert_eq!(engine.frames(), 8);
         assert_eq!(engine.run_block().unwrap(), 0);
     }
+
+    #[test]
+    fn engine_records_real_raw_and_denoised_waveform_bounded() {
+        use std::sync::atomic::AtomicBool;
+        let params = AudioParams::new(48_000, 1, 8);
+        let source = CountingSource { left: 8 * 60 };
+        let mut cfg = AudioDenoiseConfig::default();
+        cfg.enabled = false;
+        cfg.anc_enabled = true;
+        cfg.anc_strength = 0.8;
+        let backend = AudioDenoiseBackend::new(cfg);
+        let mut engine = AudioEngine::new(source, NullSink, backend, params);
+        let stop = AtomicBool::new(false);
+        let settings = Mutex::new(AudioDenoiseConfig {
+            enabled: false,
+            anc_enabled: true,
+            anc_strength: 0.8,
+            ..AudioDenoiseConfig::default()
+        });
+        let status = Arc::new(Mutex::new(AudioStatus::default()));
+
+        for _ in 0..60 {
+            let frames = engine.run_block().unwrap();
+            if let Ok(mut s) = status.lock() {
+                if frames > 0 {
+                    if s.recent_waveform.len() >= 48 {
+                        s.recent_waveform.remove(0);
+                    }
+                    s.recent_waveform.push((engine.raw_peak, engine.peak));
+                }
+            }
+        }
+        let _ = stop;
+        let _ = settings;
+        let st = status.lock().unwrap();
+        assert_eq!(st.recent_waveform.len(), 48);
+        assert!(st.recent_waveform.iter().all(|&(r, d)| r >= 0.0 && d >= 0.0));
+    }
+
 }

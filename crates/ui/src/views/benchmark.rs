@@ -1,5 +1,5 @@
 use iced::widget::canvas::{self, Canvas, Geometry};
-use iced::widget::{button, column, container, image, row, text};
+use iced::widget::{button, column, container, image, row, scrollable, text};
 use iced::{Alignment, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::state::{Message, StudioState};
@@ -11,65 +11,110 @@ pub fn view(state: &StudioState) -> Element<'_, Message> {
         .width(Length::Fixed(52.0))
         .height(Length::Fixed(52.0));
 
-    if models.has_missing() {
+    if !state.benchmark_running && !state.config.benchmark_completed && models.has_missing() {
         let step = container(text("Step 1 of 2  •  Model Setup").size(11))
             .style(style::status_pill_style(false, false))
             .padding([4, 10]);
 
+        let logo_badge = container(logo)
+            .style(style::card_style)
+            .padding(4);
+
         let header = row![
-            logo,
-            column![step, text("Download Required Studio Models").size(19)].spacing(6),
+            logo_badge,
+            column![step, text("Download Studio Models").size(19)].spacing(6),
         ]
         .spacing(12)
         .align_y(Alignment::Center);
 
         let description = text(
-            "The following on-device AI models are required for Webcam Upscaling, Background Blur, Eye Contact, Auto Framing, Mic Denoise, and Live Captions.",
+            "On-device AI models power Background Blur, Auto Framing, Eye Contact, AI Upscaling, Mic Denoise, and Live Captions.",
         )
-        .size(13);
+        .size(12);
 
         let mut feature_list = column![].spacing(6);
         for m in &models.models {
-            let status = if m.present { "Installed" } else { "Missing" };
+            let status = if m.present { "Ready" } else { "Missing" };
             feature_list = feature_list.push(
                 row![
-                    text(format!("• {}", m.feature_name))
-                        .size(12)
+                    text(m.feature_name.as_str())
+                        .size(11)
                         .width(Length::Fill),
-                    text(format!("~{} MB  [{}]", m.size_mb, status)).size(12),
+                    text(format!("~{} MB  [{}]", m.size_mb, status))
+                        .size(11)
+                        .width(Length::Fixed(115.0))
+                        .align_x(Alignment::End),
                 ]
+                .spacing(10)
                 .align_y(Alignment::Center),
             );
         }
 
-        let list_card = container(feature_list)
-            .style(style::card_style)
-            .padding(12)
-            .width(Length::Fill);
+        let list_card = container(
+            scrollable(feature_list)
+                .height(Length::Fixed(225.0))
+                .width(Length::Fill),
+        )
+        .style(style::card_style)
+        .padding([10, 12])
+        .width(Length::Fill);
 
         let size_note = text(format!(
-            "Approximate download size: ~{} MB  (Total pack: ~{} MB)",
+            "Missing: ~{} MB  •  Total catalog: ~{} MB",
             models.missing_size_mb, models.total_size_mb
         ))
-        .size(13);
+        .size(12);
 
         let action: Element<'_, Message> = if state.downloading_models {
-            text("Downloading models...").size(14).into()
+            let pct = (state.download_progress * 100.0).round() as u8;
+            let current = state
+                .download_current_model
+                .as_deref()
+                .unwrap_or("Preparing model downloads...");
+            container(
+                column![
+                    row![
+                        text(format!("Downloading: {current}"))
+                            .size(12)
+                            .width(Length::Fill),
+                        text(format!("{pct}%")).size(12),
+                    ]
+                    .align_y(Alignment::Center),
+                    Canvas::new(BenchmarkProgressBar {
+                        progress: state.download_progress,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fixed(10.0)),
+                ]
+                .spacing(6),
+            )
+            .style(style::card_style)
+            .padding(10)
+            .width(Length::Fill)
+            .into()
         } else {
-            button(text(format!(
-                "Download Models (~{} MB)",
-                models.missing_size_mb
-            )))
-            .padding([10, 18])
-            .style(style::de_button_primary)
-            .on_press(Message::DownloadModels)
+            row![
+                button(text(format!(
+                    "Download Models (~{} MB)",
+                    models.missing_size_mb
+                )))
+                .padding([10, 16])
+                .style(style::de_button_primary)
+                .on_press(Message::DownloadModels),
+                button(text("Proceed to Benchmark"))
+                    .padding([10, 14])
+                    .style(style::de_button_secondary)
+                    .on_press(Message::SkipDownloadToBenchmark),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
             .into()
         };
 
         let mut col = column![header, description, list_card, size_note, action]
             .spacing(12)
-            .padding(24)
-            .max_width(480);
+            .padding(20)
+            .max_width(490);
 
         if let Some(err) = &state.model_download_error {
             col = col.push(
@@ -80,12 +125,14 @@ pub fn view(state: &StudioState) -> Element<'_, Message> {
             );
         }
 
-        return container(col)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into();
+        return scrollable(
+            container(col)
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
     }
 
     let step = container(text("Step 2 of 2  •  Hardware Calibration").size(11))
@@ -108,28 +155,75 @@ pub fn view(state: &StudioState) -> Element<'_, Message> {
     .width(Length::Fill);
 
     let subtitle = text(
-        "Probing CPU, GPU, and NPU backends to calibrate supported resolutions and effect levels.",
+        "Probing CPU, GPU, NPU, and TPU backends to calibrate supported resolutions and effect levels.",
     )
     .size(13);
 
     let p = &state.settings.pressure;
     let status: Element<'_, Message> = if state.benchmark_running {
-        let current_label = state
+        let current_backend = state
             .benchmark_current
             .map(|b| b.label())
             .unwrap_or("Initializing");
         let pct = (state.benchmark_progress * 100.0).round() as u8;
 
+        let active_line = if let Some((cat, model_name, backend)) = &state.benchmark_current_model {
+            format!(
+                "Category: {}  •  Model: {}  •  Backend: {}",
+                cat.label(),
+                model_name,
+                backend.label()
+            )
+        } else {
+            format!("Probing hardware backend: {current_backend}...")
+        };
+
+        let mut results_col = column![].spacing(4);
+        for entry in state.benchmark_model_results.iter().rev() {
+            let status_tag = if !entry.compatible {
+                "Incompatible"
+            } else if entry.optimal {
+                "★ Optimal"
+            } else {
+                "OK"
+            };
+            results_col = results_col.push(
+                row![
+                    text(format!("{} • {}", entry.category.short_key(), entry.model_name))
+                        .size(11)
+                        .width(Length::Fill),
+                    text(format!(
+                        "[{}] {:.1} ms ({})",
+                        entry.backend.label(),
+                        entry.latency_ms,
+                        status_tag
+                    ))
+                    .size(11),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+
         container(
             column![
-                text(format!(
-                    "Resources: CPU {:.0}%  •  GPU {:.0}%  •  NPU {:.0}%  •  RAM+Swap {:.0}%",
-                    p.cpu_percent, p.gpu_percent, p.npu_percent, p.memory_swap_percent
-                ))
+                text({
+                    let mut rparts = vec![format!("CPU {:.0}%", p.cpu_percent)];
+                    if state.benchmark_results.iter().any(|c| c.backend == crate::backend::ComputeBackend::Gpu && c.available) {
+                        rparts.push(format!("GPU {:.0}%", p.gpu_percent));
+                    }
+                    if state.benchmark_results.iter().any(|c| c.backend == crate::backend::ComputeBackend::Npu && c.available) {
+                        rparts.push(format!("NPU {:.0}%", p.npu_percent));
+                    }
+                    if state.benchmark_results.iter().any(|c| c.backend == crate::backend::ComputeBackend::Tpu && c.available) {
+                        rparts.push(format!("TPU {:.0}%", p.tpu_percent));
+                    }
+                    rparts.push(format!("RAM+Swap {:.0}%", p.memory_swap_percent));
+                    format!("Resources: {}", rparts.join("  •  "))
+                })
                 .size(12),
                 row![
-                    text(format!("Benchmarking {current_label}...")).size(13).width(Length::Fill),
-                    text(format!("{pct}%")).size(13),
+                    text(active_line).size(12).width(Length::Fill),
+                    text(format!("{pct}%")).size(12),
                 ]
                 .align_y(Alignment::Center),
                 Canvas::new(BenchmarkProgressBar {
@@ -137,6 +231,7 @@ pub fn view(state: &StudioState) -> Element<'_, Message> {
                 })
                 .width(Length::Fill)
                 .height(Length::Fixed(12.0)),
+                scrollable(results_col).height(Length::Fixed(150.0)),
             ]
             .spacing(8),
         )
@@ -178,16 +273,18 @@ pub fn view(state: &StudioState) -> Element<'_, Message> {
             .into()
     };
 
-    container(
-        column![header, clean_session_notice, subtitle, status]
-            .spacing(12)
-            .padding(24)
-            .max_width(480),
+    scrollable(
+        container(
+            column![header, clean_session_notice, subtitle, status]
+                .spacing(12)
+                .padding(24)
+                .max_width(480),
+        )
+        .width(Length::Fill)
+        .center_x(Length::Fill),
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .center_x(Length::Fill)
-    .center_y(Length::Fill)
     .into()
 }
 

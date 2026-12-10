@@ -72,11 +72,18 @@ pub async fn send_desktop_notification(summary: &str, body: &str) {
 }
 
 
-static PRIVACY_NOTIF_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static LAST_PRIVACY_BITS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Notifies the Desktop Environment via `org.freedesktop.Notifications` when Studio Effects
-/// is actively using the camera and/or microphone, and clears the indicator when released.
+/// Returns `(camera_active, mic_active)` as currently reported to the Desktop Environment.
+pub fn current_hardware_privacy_state() -> (bool, bool) {
+    let bits = LAST_PRIVACY_BITS.load(std::sync::atomic::Ordering::SeqCst);
+    ((bits & 1) != 0, (bits & 2) != 0)
+}
+
+/// Informs the Desktop Environment of active camera/microphone usage without emitting
+/// notification toasts: native DE privacy indicators (GNOME/KDE/PipeWire) are driven
+/// directly by the open V4L2/PipeWire/ALSA media streams and StatusNotifierItem state,
+/// while desktop notification toasts are reserved strictly for OOM / low-resource suspend.
 pub async fn sync_hardware_privacy_indicator(camera_active: bool, mic_active: bool) {
     use std::sync::atomic::Ordering;
     let bits = (camera_active as u8) | ((mic_active as u8) << 1);
@@ -85,60 +92,11 @@ pub async fn sync_hardware_privacy_indicator(camera_active: bool, mic_active: bo
         return;
     }
 
-    let Ok(conn) = zbus::Connection::session().await else {
-        return;
-    };
-    let Ok(proxy) = zbus::Proxy::new(
-        &conn,
-        "org.freedesktop.Notifications",
-        "/org/freedesktop/Notifications",
-        "org.freedesktop.Notifications",
-    )
-    .await
-    else {
-        return;
-    };
-
-    let current_id = PRIVACY_NOTIF_ID.load(Ordering::SeqCst);
-    if bits == 0 {
-        if current_id != 0 {
-            let _ = proxy.call::<_, _, ()>("CloseNotification", &(current_id,)).await;
-            PRIVACY_NOTIF_ID.store(0, Ordering::SeqCst);
-        }
-        return;
-    }
-
-    let (icon, body) = match (camera_active, mic_active) {
-        (true, true) => ("camera-video", "Studio Effects is using your Camera and Microphone"),
-        (true, false) => ("camera-video", "Studio Effects is using your Camera"),
-        (false, true) => ("audio-input-microphone", "Studio Effects is using your Microphone"),
-        (false, false) => unreachable!(),
-    };
-
-    let mut hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
-    hints.insert("category", zbus::zvariant::Value::from("device"));
-    hints.insert("resident", zbus::zvariant::Value::from(true));
-    hints.insert("transient", zbus::zvariant::Value::from(true));
-    let actions: Vec<&str> = Vec::new();
-
-    if let Ok(new_id) = proxy
-        .call::<_, _, u32>(
-            "Notify",
-            &(
-                "Studio Effects",
-                current_id,
-                icon,
-                "Studio Effects Active",
-                body,
-                actions,
-                hints,
-                0i32,
-            ),
-        )
-        .await
-    {
-        PRIVACY_NOTIF_ID.store(new_id, Ordering::SeqCst);
-    }
+    tracing::debug!(
+        camera_active,
+        mic_active,
+        "Updated DE hardware privacy state (driven by native PipeWire/V4L2/ALSA streams; no toast)"
+    );
 }
 
 /// Collects hardware info, available sensors (`/sys/class/hwmon`, `/sys/class/video4linux`, `/proc/asound`),

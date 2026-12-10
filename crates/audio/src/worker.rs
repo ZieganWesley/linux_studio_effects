@@ -146,6 +146,8 @@ pub struct AudioWorker {
     /// True when this run loaded the CleanMic null sink.
     pub cleanmic_created: bool,
     stop: Arc<AtomicBool>,
+    recording: Arc<AtomicBool>,
+    recorded_pcm: Arc<Mutex<Vec<f32>>>,
     settings: Arc<Mutex<AudioDenoiseConfig>>,
     status: Arc<Mutex<AudioStatus>>,
     handle: Option<JoinHandle<()>>,
@@ -167,6 +169,8 @@ impl AudioWorker {
 
         let (ready_tx, ready_rx) = sync_channel::<Result<Ready, String>>(1);
         let stop = Arc::new(AtomicBool::new(false));
+        let recording = Arc::new(AtomicBool::new(false));
+        let recorded_pcm = Arc::new(Mutex::new(Vec::new()));
         let settings = Arc::new(Mutex::new(config.clone()));
         let status = Arc::new(Mutex::new(AudioStatus {
             running: false,
@@ -175,6 +179,8 @@ impl AudioWorker {
         }));
 
         let stop_thread = stop.clone();
+        let recording_thread = recording.clone();
+        let recorded_pcm_thread = recorded_pcm.clone();
         let settings_thread = settings.clone();
         let status_thread = status.clone();
         let src = source_id.clone();
@@ -193,6 +199,9 @@ impl AudioWorker {
                 let opened = match open_sink(resolution.target, params) {
                     Ok(parts) => parts,
                     Err(e) => {
+                        if let Some(id) = module_id.as_deref() {
+                            let _ = crate::cleanmic::destroy_cleanmic_sink(id);
+                        }
                         let _ = ready_tx.send(Err(format!("sink: {}", e)));
                         return;
                     }
@@ -208,7 +217,30 @@ impl AudioWorker {
 
                 let source = match AlsaSource::open(&src, params.sample_rate, params.channels) {
                     Ok(s) => s,
+                    Err(e) if src != "default" => {
+                        tracing::warn!("ALSA source '{}' failed ({}); falling back to 'default'", src, e);
+                        match AlsaSource::open("default", params.sample_rate, params.channels) {
+                            Ok(s) => {
+                                let msg = format!("source '{}' unavailable ({}); using 'default'", src, e);
+                                note = Some(match note {
+                                    Some(prev) => format!("{}; {}", prev, msg),
+                                    None => msg,
+                                });
+                                s
+                            }
+                            Err(def_err) => {
+                                if let Some(id) = module_id.as_deref() {
+                                    let _ = crate::cleanmic::destroy_cleanmic_sink(id);
+                                }
+                                let _ = ready_tx.send(Err(format!("source \"{}\": {} (default failed: {})", src, e, def_err)));
+                                return;
+                            }
+                        }
+                    }
                     Err(e) => {
+                        if let Some(id) = module_id.as_deref() {
+                            let _ = crate::cleanmic::destroy_cleanmic_sink(id);
+                        }
                         let _ = ready_tx.send(Err(format!("source \"{}\": {}", src, e)));
                         return;
                     }
@@ -229,6 +261,7 @@ impl AudioWorker {
                 }
                 let backend = crate::AudioDenoiseBackend::new(config);
                 let mut engine = AudioEngine::new(source, sink, backend, params);
+                engine.set_recorder(recording_thread, recorded_pcm_thread);
                 if let Err(e) = engine.run(&stop_thread, &settings_thread, Some(&status_thread)) {
                     if let Ok(mut s) = status_thread.lock() {
                         s.last_error = Some(e.to_string());
@@ -246,6 +279,8 @@ impl AudioWorker {
                 sink_id: ready.sink_id,
                 cleanmic_created: ready.cleanmic_created,
                 stop,
+                recording,
+                recorded_pcm,
                 settings,
                 status,
                 handle: Some(handle),
@@ -276,6 +311,23 @@ impl AudioWorker {
 
     pub fn status(&self) -> AudioStatus {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    pub fn set_recording(&self, active: bool) {
+        if active {
+            if let Ok(mut buf) = self.recorded_pcm.lock() {
+                buf.clear();
+            }
+        }
+        self.recording.store(active, Ordering::Relaxed);
+    }
+
+    pub fn take_recorded_pcm(&self) -> Vec<f32> {
+        self.recording.store(false, Ordering::Relaxed);
+        self.recorded_pcm
+            .lock()
+            .map(|mut b| std::mem::take(&mut *b))
+            .unwrap_or_default()
     }
 
     /// Stop the thread and close both streams. The CleanMic node stays, so an

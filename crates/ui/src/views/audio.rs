@@ -1,6 +1,6 @@
 use iced::widget::canvas::{self, Canvas, Geometry, Path};
-use iced::widget::{button, column, container, pick_list, row, scrollable, slider, stack, text};
-use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
+use iced::widget::{button, column, container, pick_list, row, scrollable, slider, stack, text, toggler};
+use iced::{Alignment, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::backend::WaveformSample;
 use crate::state::{AudioSubTab, DenoiseMode, Message, StudioState};
@@ -69,7 +69,7 @@ fn audio_input_view(state: &StudioState) -> Element<'_, Message> {
     .width(Length::Fill);
 
     let mut denoise_card = column![
-        text("Microphone Processing").size(14),
+        text("Microphone Processing").size(15),
         row![
             text("Mic Denoise").size(14).width(Length::Fill),
             if supports_denoise {
@@ -105,6 +105,44 @@ fn audio_input_view(state: &StudioState) -> Element<'_, Message> {
             .align_y(Alignment::Center),
         );
     }
+    let anc_eligible = state.settings.endpoints.anc_eligible;
+    let anc_toggle = if anc_eligible {
+        toggler(audio.anc_enabled).on_toggle(Message::ToggleAnc)
+    } else {
+        toggler(false)
+    };
+    denoise_card = denoise_card.push(
+        row![
+            text("Active Noise Cancellation (ANC)")
+                .size(14)
+                .width(Length::Fill),
+            anc_toggle,
+        ]
+        .align_y(Alignment::Center),
+    );
+    if !anc_eligible {
+        let reason = state
+            .settings
+            .endpoints
+            .anc_ineligible_reason
+            .as_deref()
+            .unwrap_or("Requires inbuilt microphone + separate wired/wireless headset or earphones.");
+        denoise_card = denoise_card.push(text(reason).size(11));
+    } else if audio.anc_enabled {
+        let anc_pct = (audio.anc_strength * 100.0).round() as u8;
+        denoise_card = denoise_card.push(
+            row![
+                text(format!("ANC Strength ({anc_pct}%)"))
+                    .size(13)
+                    .width(Length::Fill),
+                slider(0.0..=1.0, audio.anc_strength, Message::SetAncStrength)
+                    .step(0.05_f32)
+                    .style(style::de_slider)
+                    .width(Length::Fixed(160.0)),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
 
     let waveform_surface = container(
         Canvas::new(WaveformProgram {
@@ -115,9 +153,13 @@ fn audio_input_view(state: &StudioState) -> Element<'_, Message> {
     )
     .style(style::media_surface_style)
     .padding(4)
-    .width(Length::Fill);
-    let waveform: Element<'_, Message> =
-        stack![waveform_surface, preview_overlay(state.preview_enabled)].into();
+    .width(Length::Fill)
+    .height(Length::Fixed(148.0));
+    let waveform: Element<'_, Message> = stack![
+        waveform_surface,
+        preview_overlay(state.audio_preview_enabled, Message::ToggleAudioPreview)
+    ]
+    .into();
 
     let record_label = if audio.is_recording {
         "● Stop Recording"
@@ -145,20 +187,47 @@ fn audio_input_view(state: &StudioState) -> Element<'_, Message> {
         playback_btn = playback_btn.on_press(Message::PlaybackRecorded);
     }
 
-    let waveform_card = container(
-        column![
-            row![
-                text("Live Waveform Preview").size(13).width(Length::Fill),
-                text("Gray: Raw  •  Blue: Denoised").size(11),
-            ]
-            .align_y(Alignment::Center),
-            waveform,
+    let mut wf_col = column![
+        row![
+            text("Live Waveform Preview").size(13).width(Length::Fill),
+            text("Red: Raw Unfiltered (Noise)  •  Blue: Filtered").size(11),
+        ]
+        .align_y(Alignment::Center),
+        waveform,
+        text("Audio Software: studio-audio (RNNoise + NLMS AEC + Software ANC • PipeWire/ALSA)")
+            .size(11),
+    ]
+    .spacing(8);
+
+    if audio.is_recording {
+        let peak = state
+            .waveform
+            .iter()
+            .fold(0.0f32, |acc, s| acc.max(s.raw_amplitude));
+        let peak_pct = (peak * 100.0).round() as u8;
+        let quality_tag = if peak > 0.95 {
+            "Clipping"
+        } else if peak < 0.02 {
+            "Low Signal"
+        } else {
+            "Clean"
+        };
+        wf_col = wf_col.push(
+            text(format!(
+                "Audio Raw Quality: 48 kHz • 16-bit PCM • Peak {peak_pct}% ({quality_tag})"
+            ))
+            .size(11),
+        );
+    }
+
+    wf_col = wf_col
+        .push(
             text("Tip: Set Denoise Strength to 0% to record & hear raw mic noise before applying.")
                 .size(11),
-            row![record_btn, playback_btn].spacing(10),
-        ]
-        .spacing(10),
-    )
+        )
+        .push(row![record_btn, playback_btn].spacing(10));
+
+    let waveform_card = container(wf_col)
     .style(style::card_style)
     .padding(14)
     .width(Length::Fill);
@@ -172,7 +241,7 @@ fn audio_input_view(state: &StudioState) -> Element<'_, Message> {
         waveform_card,
     ]
     .spacing(12)
-    .padding([4, 16])
+    .padding([10, 16])
     .into()
 }
 
@@ -187,44 +256,53 @@ impl<'a> canvas::Program<Message> for WaveformProgram<'a> {
         &self,
         _state: &Self::State,
         renderer: &Renderer,
-        _theme: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let palette = theme.extended_palette();
         frame.fill_rectangle(
             Point::ORIGIN,
             bounds.size(),
-            Color::from_rgb8(0x16, 0x16, 0x1A),
+            palette.background.weak.color,
         );
 
         let mid_y = bounds.height / 2.0;
         let count = self.samples.len().max(1);
         let bar_w = (bounds.width / count as f32).max(2.0);
 
+        let mut noise_col = palette.danger.base.color;
+        noise_col.a = 0.62;
+        let clean_col = palette.primary.base.color;
+
         for (i, sample) in self.samples.iter().enumerate() {
             let x = i as f32 * bar_w;
             let raw_h = (sample.raw_amplitude * (bounds.height * 0.45)).max(2.0);
             let den_h = (sample.denoised_amplitude * (bounds.height * 0.45)).max(2.0);
 
+            // Behind: raw unfiltered mic input (red shows noise envelope removed by model)
             frame.fill_rectangle(
                 Point::new(x, mid_y - raw_h),
                 Size::new((bar_w - 1.5).max(1.0), raw_h * 2.0),
-                Color::from_rgba8(180, 180, 195, 0.35),
+                noise_col,
             );
 
+            // Front: model-filtered clean audio using portal accent color
             frame.fill_rectangle(
                 Point::new(x, mid_y - den_h),
                 Size::new((bar_w - 1.5).max(1.0), den_h * 2.0),
-                Color::from_rgb8(53, 132, 228),
+                clean_col,
             );
         }
 
+        let mut line_col = palette.background.base.text;
+        line_col.a = 0.18;
         let center_line = Path::line(Point::new(0.0, mid_y), Point::new(bounds.width, mid_y));
         frame.stroke(
             &center_line,
             canvas::Stroke::default()
-                .with_color(Color::from_rgba8(255, 255, 255, 0.15))
+                .with_color(line_col)
                 .with_width(1.0),
         );
 

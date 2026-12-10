@@ -35,6 +35,7 @@ pub struct EyeContactBackend {
     /// Last detected eye regions (left, right).
     last_left_eye: Option<EyeRegion>,
     last_right_eye: Option<EyeRegion>,
+    scratch_frame: Vec<u8>,
 }
 
 impl EyeContactBackend {
@@ -50,6 +51,7 @@ impl EyeContactBackend {
             ort_session: None,
             last_left_eye: None,
             last_right_eye: None,
+            scratch_frame: Vec::new(),
         }
     }
 
@@ -196,13 +198,15 @@ impl EyeContactBackend {
             #[cfg(feature = "onnx")]
             {
                 if let Some(path) = &self.model_path {
-                    if let Ok(env) = ort::init().build() {
+                    if studio_core::probe_onnx_runtime_dylib() {
+                        if let Ok(env) = ort::init().build() {
                         if let Ok(mut b) = Session::builder(&env) {
                             if let Ok(sess) = b.commit_from_file(path) {
                                 self.ort_session = Some(sess);
                                 return Ok(self.backend_kind);
                             }
                         }
+                    }
                     }
                 }
             }
@@ -273,6 +277,25 @@ impl EffectBackend for EyeContactBackend {
             .unwrap_or_else(|| self.detect_eyes(frame));
         #[cfg(not(feature = "onnx"))]
         let (left_eye, right_eye) = self.detect_eyes(frame);
+        let smooth_eye = |prev: Option<EyeRegion>, curr: Option<EyeRegion>| -> Option<EyeRegion> {
+            match (prev, curr) {
+                (Some(p), Some(c)) => Some(EyeRegion {
+                    left: Landmark {
+                        x: 0.55 * p.left.x + 0.45 * c.left.x,
+                        y: 0.55 * p.left.y + 0.45 * c.left.y,
+                    },
+                    right: Landmark {
+                        x: 0.55 * p.right.x + 0.45 * c.right.x,
+                        y: 0.55 * p.right.y + 0.45 * c.right.y,
+                    },
+                    top: 0.55 * p.top + 0.45 * c.top,
+                    bottom: 0.55 * p.bottom + 0.45 * c.bottom,
+                }),
+                (_, c) => c,
+            }
+        };
+        let left_eye = smooth_eye(self.last_left_eye, left_eye);
+        let right_eye = smooth_eye(self.last_right_eye, right_eye);
         self.last_left_eye = left_eye;
         self.last_right_eye = right_eye;
 
@@ -284,7 +307,12 @@ impl EffectBackend for EyeContactBackend {
         } else {
             shift_px
         };
-        let original = frame.data.clone();
+        let needed = w * h * 3;
+        if self.scratch_frame.len() != needed {
+            self.scratch_frame.resize(needed, 0);
+        }
+        self.scratch_frame.copy_from_slice(&frame.data[..needed]);
+        let original = &self.scratch_frame;
 
         for eye in [left_eye, right_eye].iter().flatten() {
             let y_start = eye.top as usize;

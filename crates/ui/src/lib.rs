@@ -27,13 +27,17 @@ pub use models::{specs_for_class, HardwareClass, TierModelSpec};
 pub use real_backend::RealStudioBackend;
 pub use state::{
     AppRoute, AudioInputState, AudioSubTab, BackgroundEffect, CaptionsState, EyeContactMode,
-    MainTab, OverlayPosition, SettingsState, StudioState, UpscaleMode, VideoSubTab, WebcamState,
+    MainTab, OverlayPosition, SettingsState, StudioState, UpscaleLevel, VideoSubTab, WebcamState,
 };
 
 /// Launch the Studio UI daemon with any implementation of [`StudioBackend`].
 pub fn run_ui<B: StudioBackend + 'static>(backend: B) -> iced::Result {
     let shared_backend: Arc<Mutex<B>> = Arc::new(Mutex::new(backend));
     let config = AppConfig::load_or_default();
+    let exec_path = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "studio-effects".to_string());
+    let _ = AppConfig::install_desktop_entry_and_icons(&exec_path);
 
     let tray_tx = state::init_tray_channel();
     let tray_handle = tray::spawn_tray_service(tray_tx, config.has_any_active_effect());

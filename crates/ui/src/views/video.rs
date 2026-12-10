@@ -1,90 +1,85 @@
 use iced::widget::{
-    button, column, container, image, pick_list, row, scrollable, slider, stack, text, toggler,
+    button, checkbox, column, container, image, pick_list, row, scrollable, slider, stack, text, toggler,
 };
 use iced::{Alignment, Border, Color, Element, Length};
 
 use crate::state::{
-    BackgroundEffect, EyeContactMode, Message, OverlayPosition, StudioState, UpscaleMode,
-    VideoSubTab,
+    BackgroundEffect, EyeContactMode, Message, OverlayPosition, StudioState, UpscaleOption,
 };
 use crate::views::style;
 
 pub fn view(state: &StudioState) -> Element<'_, Message> {
-    let sub_tabs = row![
-        sub_tab_button("Webcam", VideoSubTab::Webcam, state.video_sub_tab),
-        sub_tab_button("Captions", VideoSubTab::Captions, state.video_sub_tab),
-    ]
-    .spacing(8)
-    .padding([10, 16]);
-
-    let content = match state.video_sub_tab {
-        VideoSubTab::Webcam => webcam_view(state),
-        VideoSubTab::Captions => captions_view(state),
-    };
-
-    column![sub_tabs, scrollable(content).height(Length::Fill)]
+    scrollable(webcam_view(state))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
 }
 
-fn sub_tab_button(label: &str, tab: VideoSubTab, active: VideoSubTab) -> Element<'_, Message> {
-    let btn = button(
-        text(label)
-            .size(13)
-            .width(Length::Fill)
-            .align_x(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding([7, 14])
-    .on_press(Message::SelectVideoSubTab(tab));
-    if tab == active {
-        btn.style(style::de_button_primary).into()
-    } else {
-        btn.style(style::de_button_secondary).into()
-    }
-}
-
 fn webcam_view(state: &StudioState) -> Element<'_, Message> {
     let cam = &state.config.webcam;
-    let supported_res = state.supported_resolutions();
-    let upscale_modes = state.supported_upscale_modes();
+    let native_p = cam.native_res_p.max(240);
+    let upscale_options: Vec<UpscaleOption> = state
+        .supported_upscale_levels()
+        .into_iter()
+        .map(|level| UpscaleOption { level, native_p })
+        .collect();
+    let selected_upscale = Some(UpscaleOption {
+        level: cam.upscale_level,
+        native_p,
+    });
     let vcaps = state.active_video_capabilities();
     let supports_blur = vcaps.map(|c| c.supports_portrait_blur).unwrap_or(true);
     let supports_eye = vcaps.map(|c| c.supports_eye_contact).unwrap_or(true);
     let supports_frame = vcaps.map(|c| c.supports_auto_framing).unwrap_or(true);
 
-    let base_preview: Element<'_, Message> = if !state.preview_enabled {
-        container(text("Webcam Live Preview Paused").size(13))
-            .style(style::media_surface_style)
-            .width(Length::Fill)
-            .height(Length::Fixed(185.0))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into()
-    } else if let Some(handle) = &state.preview_handle {
+    let base_preview: Element<'_, Message> = if !state.video_preview_enabled {
         container(
-            image(handle.clone())
-                .width(Length::Fill)
-                .height(Length::Fixed(185.0)),
+            text("Webcam Live Preview Paused")
+                .size(13)
+                .align_x(Alignment::Center),
         )
         .style(style::media_surface_style)
         .padding(4)
         .width(Length::Fill)
+        .height(Length::Fixed(282.0))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
+    } else if let Some(handle) = &state.preview_handle {
+        container(
+            image(handle.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(iced::ContentFit::Contain),
+        )
+        .style(style::media_surface_style)
+        .padding(4)
+        .width(Length::Fill)
+        .height(Length::Fixed(282.0))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
         .into()
     } else {
-        container(text("Webcam Live Preview (waiting for frame...)").size(13))
-            .style(style::media_surface_style)
-            .width(Length::Fill)
-            .height(Length::Fixed(185.0))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into()
+        container(
+            text("Webcam Live Preview (waiting for frame...)")
+                .size(13)
+                .align_x(Alignment::Center),
+        )
+        .style(style::media_surface_style)
+        .padding(4)
+        .width(Length::Fill)
+        .height(Length::Fixed(282.0))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
     };
-    let preview: Element<'_, Message> =
-        stack![base_preview, preview_overlay(state.preview_enabled)].into();
+    let preview: Element<'_, Message> = stack![
+        base_preview,
+        preview_overlay(state.video_preview_enabled, Message::ToggleVideoPreview)
+    ]
+    .into();
 
-    let status_bar = container(
+    let mut status_col = column![
         row![
             text(format!(
                 "Backend: {} ({})",
@@ -99,56 +94,70 @@ fn webcam_view(state: &StudioState) -> Element<'_, Message> {
             .size(12),
         ]
         .align_y(Alignment::Center),
-    )
-    .style(style::card_style)
-    .padding([8, 12])
-    .width(Length::Fill);
+    ]
+    .spacing(6);
 
+    if state.settings.endpoints.has_virtual_camera {
+        status_col = status_col.push(
+            text("Virtual Camera: Studio Camera (v4l2loopback) ready for Zoom, OBS & browsers")
+                .size(11),
+        );
+    } else {
+        status_col = status_col.push(
+            row![
+                text("Virtual Camera: v4l2loopback not loaded (effects only in preview)")
+                    .size(11)
+                    .width(Length::Fill),
+                button(text("Enable Virtual Camera").size(11))
+                    .padding([4, 10])
+                    .style(style::de_button_primary)
+                    .on_press(Message::EnableVirtualCamera),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8),
+        );
+        if let Some(msg) = &state.settings.virtual_camera_status {
+            status_col = status_col.push(text(msg).size(10));
+        }
+    }
+
+    let status_bar = container(status_col)
+        .style(style::card_style)
+        .padding([8, 12])
+        .width(Length::Fill);
+
+    let target_out_p = cam.upscale_level.target_p(native_p);
     let mut effects_card = column![
-        text("Video Effects").size(14),
+        row![
+            text("Video Effects").size(15).width(Length::Fill),
+            text(format!("Native: {native_p}p  •  Virtual Output: {target_out_p}p"))
+                .size(11),
+        ]
+        .align_y(Alignment::Center),
         labeled_row(
-            "Image Upscale",
-            pick_list(
-                upscale_modes,
-                Some(cam.upscale_mode),
-                Message::SetUpscaleMode
-            )
+            "AI Upscale",
+            pick_list(upscale_options, selected_upscale, |opt| {
+                Message::SetUpscaleLevel(opt.level)
+            })
             .style(style::de_pick_list)
-            .width(Length::Fixed(170.0))
+            .width(Length::Fixed(190.0))
             .into()
         ),
+        checkbox(cam.video_denoise)
+            .label("Video Denoise (Low-Light / Grain)")
+            .on_toggle(Message::ToggleVideoDenoise),
     ]
     .spacing(12);
 
-    if cam.upscale_mode == UpscaleMode::Custom {
-        let pct = (cam.custom_upscale * 100.0).round() as u8;
+    if state.settings.endpoints.has_dual_ir_camera {
         effects_card = effects_card.push(
-            row![
-                text(format!("Custom Upscale ({pct}%)"))
-                    .size(13)
-                    .width(Length::Fill),
-                slider(0.0..=1.0, cam.custom_upscale, Message::SetCustomUpscale)
-                    .step(0.05_f32)
-                    .style(style::de_slider)
-                    .width(Length::Fixed(170.0)),
-            ]
-            .align_y(Alignment::Center)
-            .spacing(12),
+            checkbox(cam.ir_fusion)
+                .label("Dual-Camera IR Fusion (RGB + Infrared)")
+                .on_toggle(Message::ToggleIrFusion),
         );
     }
 
-    let res_options: Vec<ResolutionOption> =
-        supported_res.into_iter().map(ResolutionOption).collect();
-    let selected_res = Some(ResolutionOption(cam.resolution_p));
-
     effects_card = effects_card
-        .push(labeled_row(
-            "Resolution",
-            pick_list(res_options, selected_res, |opt| Message::SetResolution(opt.0))
-                .style(style::de_pick_list)
-                .width(Length::Fixed(170.0))
-                .into(),
-        ))
         .push(labeled_row(
             "Background Effect",
             if supports_blur {
@@ -200,7 +209,7 @@ fn webcam_view(state: &StudioState) -> Element<'_, Message> {
             .width(Length::Fill),
     ]
     .spacing(12)
-    .padding([4, 16])
+    .padding([10, 16])
     .into()
 }
 
@@ -254,8 +263,12 @@ pub fn captions_view(state: &StudioState) -> Element<'_, Message> {
         OverlayPosition::BottomLeft => stage_box.align_x(Alignment::Start).align_y(Alignment::End),
         OverlayPosition::BottomRight => stage_box.align_x(Alignment::End).align_y(Alignment::End),
     };
+    let (cap_preview_on, cap_toggle_msg) = match state.main_tab {
+        crate::state::MainTab::Audio => (state.audio_preview_enabled, Message::ToggleAudioPreview),
+        _ => (state.video_preview_enabled, Message::ToggleVideoPreview),
+    };
     let stage: Element<'_, Message> =
-        stack![stage_box, preview_overlay(state.preview_enabled)].into();
+        stack![stage_box, preview_overlay(cap_preview_on, cap_toggle_msg)].into();
 
     let settings_card = container(
         column![
@@ -348,16 +361,8 @@ fn labeled_row<'a>(label: &'a str, control: Element<'a, Message>) -> Element<'a,
         .into()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ResolutionOption(u16);
 
-impl std::fmt::Display for ResolutionOption {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}p", self.0)
-    }
-}
-
-pub fn preview_overlay<'a>(enabled: bool) -> Element<'a, Message> {
+pub fn preview_overlay<'a>(enabled: bool, on_toggle: Message) -> Element<'a, Message> {
     let label = if enabled {
         "⏸ Stop Preview"
     } else {
@@ -367,7 +372,7 @@ pub fn preview_overlay<'a>(enabled: bool) -> Element<'a, Message> {
         button(text(label).size(12))
             .padding([7, 14])
             .style(style::preview_overlay_button)
-            .on_press(Message::ToggleLivePreview),
+            .on_press(on_toggle),
     )
     .width(Length::Fill)
     .height(Length::Fill)

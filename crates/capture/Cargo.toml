@@ -13,6 +13,7 @@ studio-core = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 libc = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 libloading = { version = "0.8", optional = true }
 [dev-dependencies]
 studio-segmentation = { workspace = true }

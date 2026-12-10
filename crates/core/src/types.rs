@@ -187,6 +187,10 @@ pub struct AudioDenoiseConfig {
     pub level: f32,
     #[serde(default = "default_echo_cancel_delay")]
     pub echo_cancel_delay: usize,
+    #[serde(default)]
+    pub anc_enabled: bool,
+    #[serde(default = "default_anc_strength")]
+    pub anc_strength: f32,
 }
 
 impl Default for AudioDenoiseConfig {
@@ -197,8 +201,14 @@ impl Default for AudioDenoiseConfig {
             echo_cancel: true,
             level: 1.0,
             echo_cancel_delay: 64,
+            anc_enabled: false,
+            anc_strength: 0.7,
         }
     }
+}
+
+fn default_anc_strength() -> f32 {
+    0.7
 }
 
 fn default_audio_level() -> f32 {

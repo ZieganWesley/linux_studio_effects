@@ -1,11 +1,9 @@
-use std::collections::HashSet;
-
 use iced::widget::canvas::{self, Canvas, Geometry};
-use iced::widget::{button, column, container, pick_list, row, scrollable, text, toggler};
-use iced::{Alignment, Element, Length, Point, Rectangle, Renderer, Size, Theme};
+use iced::widget::{button, column, container, pick_list, radio, row, scrollable, space, stack, text, toggler};
+use iced::{Alignment, Border, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::backend::{BackendDevice, ComputeBackend};
-use crate::models::{specs_for_class, HardwareClass};
+use crate::models::{evaluate_model_suitability, models_for_category, ModelCategory, ModelSuitability};
 use crate::state::{Message, StudioState};
 use crate::views::style;
 
@@ -76,25 +74,15 @@ pub fn view(state: &StudioState) -> Element<'_, Message> {
     .padding(14)
     .width(Length::Fill);
 
-    let hardware_class_card = hardware_scale_card(state);
+    let model_catalog_card_el = model_catalog_card(state);
 
     let backends_card = container(
         column![
-            text("Compute Backends (Tree Selection)").size(15),
-            text(format!("Video: {}", settings.video_device)).size(12),
-            backend_tree(
-                state,
-                &settings.video_device,
-                &settings.video_expanded,
-                true,
-            ),
-            text(format!("Audio: {}", settings.audio_device)).size(12),
-            backend_tree(
-                state,
-                &settings.audio_device,
-                &settings.audio_expanded,
-                false,
-            ),
+            text("Compute Backends").size(15),
+            text(format!("Video: {} ({})", settings.video_device.backend, settings.video_device.name)).size(12),
+            backend_radio_row(state, &settings.video_device, true),
+            text(format!("Audio: {} ({})", settings.audio_device.backend, settings.audio_device.name)).size(12),
+            backend_radio_row(state, &settings.audio_device, false),
         ]
         .spacing(8),
     )
@@ -102,24 +90,31 @@ pub fn view(state: &StudioState) -> Element<'_, Message> {
     .padding(14)
     .width(Length::Fill);
 
-    let utilization_card = container(
-        column![
-            text("Backend Utilization").size(15),
-            util_row("CPU", p.cpu_percent),
-            util_row("GPU", p.gpu_percent),
-            util_row("NPU", p.npu_percent),
-            util_row(
-                &format!("RAM + Swap ({:.1} MB app)", p.memory_mb),
-                p.memory_swap_percent
-            ),
-        ]
-        .spacing(8),
-    )
+    let mut util_col = column![
+        text("Backend Utilization").size(15),
+        util_row("CPU", p.cpu_percent),
+    ]
+    .spacing(8);
+    if is_backend_present(state, ComputeBackend::Gpu) {
+        util_col = util_col.push(util_row("GPU", p.gpu_percent));
+    }
+    if is_backend_present(state, ComputeBackend::Npu) {
+        util_col = util_col.push(util_row("NPU", p.npu_percent));
+    }
+    if is_backend_present(state, ComputeBackend::Tpu) {
+        util_col = util_col.push(util_row("TPU", p.tpu_percent));
+    }
+    util_col = util_col.push(util_row(
+        &format!("RAM + Swap ({:.1} MB app)", p.memory_mb),
+        p.memory_swap_percent,
+    ));
+
+    let utilization_card = container(util_col)
     .style(style::card_style)
     .padding(14)
     .width(Length::Fill);
 
-    let mut action_row = row![
+    let action_row = row![
         button("Re-run Hardware Benchmark")
             .padding([8, 12])
             .style(style::de_button_secondary)
@@ -131,23 +126,7 @@ pub fn view(state: &StudioState) -> Element<'_, Message> {
     ]
     .spacing(10);
 
-    if state.model_status.has_missing() {
-        let label = if state.downloading_models {
-            "Downloading Models...".to_string()
-        } else {
-            format!(
-                "Download Missing Models (~{} MB)",
-                state.model_status.missing_size_mb
-            )
-        };
-        let mut dl_btn = button(text(label))
-            .padding([8, 12])
-            .style(style::de_button_primary);
-        if !state.downloading_models {
-            dl_btn = dl_btn.on_press(Message::DownloadModels);
-        }
-        action_row = action_row.push(dl_btn);
-    }
+
 
     let mut lifecycle_col = column![
         text("System & Lifecycle").size(15),
@@ -186,7 +165,7 @@ pub fn view(state: &StudioState) -> Element<'_, Message> {
 
     let mut content = column![
         studio_hardware_card,
-        hardware_class_card,
+        model_catalog_card_el,
         backends_card,
         utilization_card,
         container(lifecycle_col)
@@ -231,107 +210,214 @@ pub fn view(state: &StudioState) -> Element<'_, Message> {
         .into()
 }
 
-fn hardware_scale_card(state: &StudioState) -> Element<'_, Message> {
-    let selected = state.settings.hardware_class;
+fn model_catalog_card(state: &StudioState) -> Element<'_, Message> {
+    let mut categories_col = column![].spacing(10);
 
-    let class_btn = |class: HardwareClass| -> Element<'_, Message> {
-        let active = class == selected;
-        let btn = button(text(class.label()).size(12))
-            .padding([6, 10])
-            .on_press(Message::SelectHardwareClass(class));
-        if active {
-            btn.style(style::de_button_primary).into()
-        } else {
-            btn.style(style::de_button_secondary).into()
-        }
-    };
+    for cat in ModelCategory::ALL {
+        let selected_id = state
+            .settings
+            .selected_models
+            .get(&cat)
+            .map(|s| s.as_str());
+        let mut cat_col = column![text(cat.label()).size(13)].spacing(6);
 
-    let tier_row_1 = row![
-        class_btn(HardwareClass::Sbc),
-        class_btn(HardwareClass::SbcWithGpu),
-        class_btn(HardwareClass::Laptop),
-    ]
-    .spacing(6);
-
-    let tier_row_2 = row![
-        class_btn(HardwareClass::LaptopWithModernIgpuNpu),
-        class_btn(HardwareClass::LaptopWithDedicatedGpu),
-    ]
-    .spacing(6);
-
-    let tier_row_3 = row![
-        class_btn(HardwareClass::DesktopWithIgpuNpu),
-        class_btn(HardwareClass::DesktopWithDgpuNpu),
-    ]
-    .spacing(6);
-
-    let specs = specs_for_class(selected);
-    let mut models_col = column![].spacing(6);
-    for spec in specs {
-        let is_installed = spec.file_name == "built-in"
-            || state
-                .model_status
-                .models
+        for spec in models_for_category(cat) {
+            if !is_backend_present(state, spec.backend) {
+                continue;
+            }
+            let suit = evaluate_model_suitability(
+                spec,
+                &state.config.capabilities,
+                &state.config.model_benchmarks,
+            );
+            let is_selected = selected_id == Some(spec.id);
+            let bench_latency = state
+                .config
+                .model_benchmarks
                 .iter()
-                .find(|m| m.feature_name.starts_with(spec.feature))
-                .map(|m| m.present)
-                .unwrap_or(false);
+                .find(|b| b.model_id == spec.id)
+                .map(|b| format!("{:.1} ms", b.latency_ms))
+                .unwrap_or_else(|| spec.target_perf.to_string());
 
-        let status_label = if spec.file_name == "built-in" {
-            "Built-in"
-        } else if is_installed {
-            "Installed"
-        } else {
-            "Fallback"
-        };
+            let is_installed = spec.file_name == "built-in"
+                || state
+                    .model_status
+                    .models
+                    .iter()
+                    .find(|m| m.id == spec.id)
+                    .map(|m| m.present)
+                    .unwrap_or(false);
+            let disk_tag = if spec.file_name == "built-in" {
+                "Built-in"
+            } else if is_installed {
+                "Ready"
+            } else {
+                "Not Downloaded"
+            };
 
-        let size_label = if spec.size_mb == 0 {
-            "0 MB".to_string()
-        } else {
-            format!("~{} MB", spec.size_mb)
-        };
-
-        models_col = models_col.push(
-            container(
-                column![
+            let row_el: Element<'_, Message> = if suit == ModelSuitability::Incompatible {
+                // Struck-out + disabled row for models incompatible with benchmarked hardware
+                let struck_name = stack![
+                    text(spec.name)
+                        .size(12)
+                        .style(|theme: &Theme| {
+                            let mut c = theme.extended_palette().background.base.text;
+                            c.a = 0.65;
+                            text::Style { color: Some(c) }
+                        }),
+                    container(space().width(Length::Fill).height(Length::Fixed(1.0)))
+                        .style(|theme: &Theme| container::Style {
+                            background: Some(theme.extended_palette().danger.base.color.into()),
+                            ..Default::default()
+                        })
+                        .width(Length::Fill)
+                        .center_y(Length::Fill),
+                ];
+                container(
                     row![
-                        text(format!("{}: {}", spec.feature, spec.model_name))
+                        text("✕")
                             .size(12)
-                            .width(Length::Fill),
-                        text(format!(
-                            "{} • {} • {} • {}",
-                            spec.runtime, size_label, spec.target_perf, status_label
-                        ))
-                        .size(11),
+                            .style(|theme: &Theme| text::Style {
+                                color: Some(theme.extended_palette().danger.base.color),
+                            })
+                            .width(Length::Fixed(18.0)),
+                        column![
+                            struck_name,
+                            text(format!(
+                                "[{}] {} • Incompatible on this device",
+                                spec.backend, bench_latency
+                            ))
+                            .size(10)
+                            .style(|theme: &Theme| {
+                                let mut c = theme.extended_palette().background.base.text;
+                                c.a = 0.65;
+                                text::Style { color: Some(c) }
+                            }),
+                        ]
+                        .width(Length::Fill),
                     ]
-                    .align_y(Alignment::Center),
-                    text(format!("File: {} — {}", spec.file_name, spec.detail)).size(11),
-                ]
-                .spacing(2),
+                    .align_y(Alignment::Center)
+                    .spacing(6),
+                )
+                .style(style::media_surface_style)
+                .padding([6, 10])
+                .width(Length::Fill)
+                .into()
+            } else {
+                let badge = match suit {
+                    ModelSuitability::Optimal => format!("★ Optimal • {}", spec.backend),
+                    ModelSuitability::Compatible => format!("OK • {}", spec.backend),
+                    ModelSuitability::Incompatible => unreachable!(),
+                };
+                let model_id = spec.id.to_string();
+                let rad = radio(
+                    format!("{}  [{}]", spec.name, badge),
+                    spec.id,
+                    selected_id,
+                    move |_| Message::SelectCategoryModel(cat, model_id.clone()),
+                )
+                .size(15)
+                .text_size(12);
+
+                let is_optimal = suit == ModelSuitability::Optimal;
+                container(
+                    column![
+                        rad,
+                        text(format!(
+                            "    {} • {} • {} ({})",
+                            bench_latency,
+                            disk_tag,
+                            spec.detail,
+                            if is_selected { "Selected" } else { "Available" }
+                        ))
+                        .size(10),
+                    ]
+                    .spacing(2),
+                )
+                .style(move |theme: &Theme| {
+                    if is_optimal {
+                        let palette = theme.extended_palette();
+                        let mut bg = palette.success.weak.color;
+                        bg.a = 0.22;
+                        let mut border_col = palette.success.base.color;
+                        border_col.a = 0.65;
+                        container::Style {
+                            background: Some(bg.into()),
+                            border: Border {
+                                color: border_col,
+                                width: 1.0,
+                                radius: 6.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    } else {
+                        container::Style::default()
+                    }
+                })
+                .padding([6, 10])
+                .width(Length::Fill)
+                .into()
+            };
+
+            cat_col = cat_col.push(row_el);
+        }
+
+        categories_col = categories_col.push(
+            container(cat_col)
+                .style(style::media_surface_style)
+                .padding(10)
+                .width(Length::Fill),
+        );
+    }
+
+    let mut footer_row = row![
+        button("Master Apply")
+            .padding([8, 14])
+            .style(style::de_button_primary)
+            .on_press(Message::MasterApplyModels),
+    ]
+    .spacing(10);
+
+    if state.model_status.has_missing() {
+        let dl_label = if state.downloading_models {
+            "Downloading All Models...".to_string()
+        } else {
+            format!(
+                "Download All Models (~{} MB)",
+                state.model_status.missing_size_mb
             )
-            .style(style::media_surface_style)
-            .padding([6, 10])
-            .width(Length::Fill),
+        };
+        let mut dl_btn = button(text(dl_label))
+            .padding([8, 12])
+            .style(style::de_button_secondary);
+        if !state.downloading_models {
+            dl_btn = dl_btn.on_press(Message::DownloadModels);
+        }
+        footer_row = footer_row.push(dl_btn);
+    } else {
+        footer_row = footer_row.push(
+            button("Remove Unused Models")
+                .padding([8, 12])
+                .style(style::de_button_secondary)
+                .on_press(Message::RemoveUnusedModels),
         );
     }
 
     container(
         column![
             row![
-                text("Hardware Scale & Model Profile")
+                text("AI Models & Benchmark Selection")
                     .size(15)
                     .width(Length::Fill),
-                text(selected.label()).size(12),
+                text("★ Highlighted = Optimal").size(11),
             ]
             .align_y(Alignment::Center),
-            text(selected.summary()).size(12),
-            tier_row_1,
-            tier_row_2,
-            tier_row_3,
-            text("Assigned Models & Performance Targets").size(13),
-            models_col,
+            text("Models are grouped by function and marked by benchmark latency & backend compatibility.")
+                .size(12),
+            categories_col,
+            footer_row,
         ]
-        .spacing(8),
+        .spacing(10),
     )
     .style(style::card_style)
     .padding(14)
@@ -387,79 +473,93 @@ impl canvas::Program<Message> for UtilBarProgram {
     }
 }
 
-fn backend_tree<'a>(
+fn backend_radio_row<'a>(
     state: &'a StudioState,
     selected: &BackendDevice,
-    expanded: &HashSet<ComputeBackend>,
     is_video: bool,
 ) -> Element<'a, Message> {
-    let mut tree = column![].spacing(4);
-
+    let mut entries: Vec<(BackendDevice, String)> = Vec::new();
     for backend_kind in ComputeBackend::ALL {
-        let is_open = expanded.contains(&backend_kind);
-        let arrow = if is_open { "▼" } else { "▶" };
+        if !is_backend_present(state, backend_kind) {
+            continue;
+        }
         let cap_opt = state
             .config
             .capabilities
             .iter()
             .find(|c| c.backend == backend_kind && c.available);
-
-        let score_suffix = cap_opt
-            .map(|c| format!(" • Score {}", c.score))
-            .unwrap_or_default();
-
-        let devices: Vec<BackendDevice> = cap_opt
-            .map(|c| c.devices.clone())
-            .unwrap_or_else(|| {
-                vec![BackendDevice {
+        let base_label = match backend_kind {
+            ComputeBackend::Cpu => "Cpu",
+            ComputeBackend::Gpu => "Gpu",
+            ComputeBackend::Npu => "Npu",
+            ComputeBackend::Tpu => "Tpu",
+        };
+        if let Some(cap) = cap_opt {
+            if cap.devices.is_empty() {
+                let dev = BackendDevice {
                     id: format!("{}:0", backend_kind.label().to_lowercase()),
                     backend: backend_kind,
                     name: format!("Default {}", backend_kind.label()),
-                }]
-            });
-
-        let toggle_msg = if is_video {
-            Message::ToggleVideoBackendNode(backend_kind)
-        } else {
-            Message::ToggleAudioBackendNode(backend_kind)
-        };
-
-        tree = tree.push(
-            button(
-                text(format!(
-                    "{arrow} {} ({} device{}){score_suffix}",
-                    backend_kind.label(),
-                    devices.len(),
-                    if devices.len() == 1 { "" } else { "s" }
-                ))
-                .size(13),
-            )
-            .padding([4, 10])
-            .style(style::de_button_secondary)
-            .on_press(toggle_msg),
-        );
-
-        if is_open {
-            for dev in devices {
-                let is_selected = dev.id == selected.id;
-                let prefix = if is_selected { "●" } else { "○" };
-                let msg = if is_video {
-                    Message::SelectVideoDevice(dev.clone())
-                } else {
-                    Message::SelectAudioDevice(dev.clone())
                 };
-                let btn = button(text(format!("   {prefix} {}", dev.name)).size(12))
-                    .padding([4, 12])
-                    .width(Length::Fill)
-                    .on_press(msg);
-                tree = tree.push(if is_selected {
-                    btn.style(style::de_button_primary)
-                } else {
-                    btn.style(button::text)
-                });
+                entries.push((dev, format!("{base_label}: {}", cap.score)));
+            } else {
+                for (idx, dev) in cap.devices.iter().enumerate() {
+                    let tag = if idx == 0 {
+                        base_label.to_string()
+                    } else {
+                        format!("{base_label}{}", idx + 1)
+                    };
+                    entries.push((dev.clone(), format!("{tag}: {}", cap.score)));
+                }
             }
+        } else {
+            let dev = BackendDevice {
+                id: format!("{}:0", backend_kind.label().to_lowercase()),
+                backend: backend_kind,
+                name: format!("{} (N/A)", backend_kind.label()),
+            };
+            entries.push((dev, format!("{base_label}: N/A")));
         }
     }
 
-    container(tree).padding([4, 8]).width(Length::Fill).into()
+    let selected_idx = entries
+        .iter()
+        .position(|(d, _)| d.id == selected.id || d.backend == selected.backend)
+        .unwrap_or(0);
+
+    let devices_for_cb: Vec<BackendDevice> = entries.iter().map(|(d, _)| d.clone()).collect();
+    let mut radio_row = row![].spacing(10).align_y(Alignment::Center);
+    for (idx, (_, label)) in entries.into_iter().enumerate() {
+        let devs = devices_for_cb.clone();
+        let r = radio(label, idx, Some(selected_idx), move |chosen| {
+            let dev = devs[chosen].clone();
+            if is_video {
+                Message::SelectVideoDevice(dev)
+            } else {
+                Message::SelectAudioDevice(dev)
+            }
+        })
+        .size(15)
+        .text_size(12)
+        .width(Length::Fill);
+        radio_row = radio_row.push(r);
+    }
+
+    container(radio_row)
+        .style(style::media_surface_style)
+        .padding([8, 10])
+        .width(Length::Fill)
+        .into()
+}
+
+
+fn is_backend_present(state: &StudioState, backend: ComputeBackend) -> bool {
+    if state.config.capabilities.is_empty() {
+        return backend == ComputeBackend::Cpu;
+    }
+    state
+        .config
+        .capabilities
+        .iter()
+        .any(|c| c.backend == backend && c.available && !c.devices.is_empty())
 }

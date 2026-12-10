@@ -11,11 +11,25 @@ use ort::session::Session;
 /// GPU compute accelerator (wgpu/vulkan). Probes for availability; falls
 /// back to CPU when unavailable or disabled.
 #[cfg(feature = "gpu")]
+struct GpuPipelineCache {
+    bgl: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+    dims: (usize, usize, usize, usize, u32),
+    src_f32: Vec<f32>,
+    src_buf: Option<wgpu::Buffer>,
+    dst_buf: Option<wgpu::Buffer>,
+    params_buf: Option<wgpu::Buffer>,
+    read_buf: Option<wgpu::Buffer>,
+    bind_group: Option<wgpu::BindGroup>,
+}
+
+#[cfg(feature = "gpu")]
 pub struct GpuAccelerator {
     pub enabled: bool,
     pub available: bool,
     device: Option<wgpu::Device>,
     queue: Option<wgpu::Queue>,
+    cache: Option<GpuPipelineCache>,
 }
 
 #[cfg(not(feature = "gpu"))]
@@ -33,9 +47,13 @@ impl GpuAccelerator {
                 available: false,
                 device: None,
                 queue: None,
+                cache: None,
             };
         }
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            flags: wgpu::InstanceFlags::empty(),
+            ..Default::default()
+        });
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
@@ -49,23 +67,29 @@ impl GpuAccelerator {
                     available: false,
                     device: None,
                     queue: None,
+                    cache: None,
                 };
             }
         };
         let dev =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None));
         match dev {
-            Ok((device, queue)) => Self {
-                enabled,
-                available: true,
-                device: Some(device),
-                queue: Some(queue),
-            },
+            Ok((device, queue)) => {
+                let cache = Some(build_gpu_pipeline_cache(&device));
+                Self {
+                    enabled,
+                    available: true,
+                    device: Some(device),
+                    queue: Some(queue),
+                    cache,
+                }
+            }
             Err(_) => Self {
                 enabled,
                 available: false,
                 device: None,
                 queue: None,
+                cache: None,
             },
         }
     }
@@ -109,6 +133,7 @@ pub struct UpscalerBackend {
     /// Loaded ONNX session (feature-gated).
     #[cfg(feature = "onnx")]
     pub ort_session: Option<Session>,
+    scratch_frame: Vec<u8>,
 }
 
 impl UpscalerBackend {
@@ -125,6 +150,7 @@ impl UpscalerBackend {
             model_path: None,
             #[cfg(feature = "onnx")]
             ort_session: None,
+            scratch_frame: Vec::new(),
         }
     }
 
@@ -134,13 +160,19 @@ impl UpscalerBackend {
         #[cfg(feature = "gpu")]
         {
             if self.gpu.is_available() {
-                if let Some((device, queue)) = self.gpu.device_queue() {
+                if let (Some(device), Some(queue), Some(cache)) = (
+                    self.gpu.device.as_ref(),
+                    self.gpu.queue.as_ref(),
+                    self.gpu.cache.as_mut(),
+                ) {
                     if let Some(out) = gpu_upscale(
                         device,
                         queue,
+                        cache,
                         frame,
                         self.config.scale_factor.max(1),
                         self.level,
+                        &mut self.scratch_frame,
                     ) {
                         self.last_input = Some((frame.resolution.width, frame.resolution.height));
                         self.last_output = Some((out.resolution.width, out.resolution.height));
@@ -194,10 +226,14 @@ impl UpscalerBackend {
                 }
             }
         }
-        // Post-sharpen proportional to level.
-        if self.level > 0.0 {
+        // Post-sharpen proportional to level, reusing scratch_frame.
+        if self.level > 0.0 && ow >= 3 && oh >= 3 {
             let amount = self.level * 0.5;
-            let orig = out.clone();
+            if self.scratch_frame.len() != out.len() {
+                self.scratch_frame.resize(out.len(), 0);
+            }
+            self.scratch_frame.copy_from_slice(&out);
+            let orig = &self.scratch_frame;
             for y in 1..(oh - 1) {
                 for x in 1..(ow - 1) {
                     for c in 0..3usize {
@@ -292,6 +328,9 @@ impl UpscalerBackend {
     }
 
     pub fn set_use_gpu(&mut self, use_gpu: bool) {
+        if self.config.use_gpu == use_gpu {
+            return;
+        }
         self.config.use_gpu = use_gpu;
         self.gpu = GpuAccelerator::new(use_gpu);
     }
@@ -325,13 +364,15 @@ impl UpscalerBackend {
             #[cfg(feature = "onnx")]
             {
                 if let Some(path) = &self.model_path {
-                    if let Ok(env) = ort::init().build() {
+                    if studio_core::probe_onnx_runtime_dylib() {
+                        if let Ok(env) = ort::init().build() {
                         if let Ok(mut b) = Session::builder(&env) {
                             if let Ok(sess) = b.commit_from_file(path) {
                                 self.ort_session = Some(sess);
                                 return Ok(self.backend_kind);
                             }
                         }
+                    }
                     }
                 }
             }
@@ -372,10 +413,15 @@ impl EffectBackend for UpscalerBackend {
         // In-place sharpening for pipeline compatibility.
         let w = frame.resolution.width as usize;
         let h = frame.resolution.height as usize;
-        if w < 3 || h < 3 {
+        if w < 3 || h < 3 || frame.data.len() < w * h * 3 {
             return Ok(());
         }
-        let original = frame.data.clone();
+        let needed = w * h * 3;
+        if self.scratch_frame.len() != needed {
+            self.scratch_frame.resize(needed, 0);
+        }
+        self.scratch_frame.copy_from_slice(&frame.data[..needed]);
+        let original = &self.scratch_frame;
         let amount = self.level;
         for y in 1..(h - 1) {
             for x in 1..(w - 1) {
@@ -420,46 +466,7 @@ impl UpscalerBackend {
 }
 
 #[cfg(feature = "gpu")]
-fn gpu_upscale(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    frame: &RawFrame,
-    scale: u32,
-    level: f32,
-) -> Option<RawFrame> {
-    use wgpu::util::DeviceExt;
-    let w = frame.resolution.width as usize;
-    let h = frame.resolution.height as usize;
-    if w == 0 || h == 0 || frame.data.len() < w * h * 3 {
-        return None;
-    }
-    let scale = scale.max(1) as usize;
-    let ow = w * scale;
-    let oh = h * scale;
-    // Prepare f32 src [w*h*3].
-    let mut src = vec![0.0f32; w * h * 3];
-    for i in 0..(w * h * 3) {
-        src[i] = frame.data[i] as f32 / 255.0;
-    }
-    let src_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("src"),
-        contents: bytemuck::cast_slice(&src),
-        usage: wgpu::BufferUsages::STORAGE,
-    });
-    let dst_size = (ow * oh * 3 * 4) as u64;
-    let dst_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("dst"),
-        size: dst_size,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let params = [w as u32, h as u32, ow as u32, oh as u32, scale as u32];
-    let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("params"),
-        contents: bytemuck::cast_slice(&params),
-        usage: wgpu::BufferUsages::UNIFORM,
-    });
-
+fn build_gpu_pipeline_cache(device: &wgpu::Device) -> GpuPipelineCache {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("upscale"),
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(SHADER)),
@@ -512,24 +519,109 @@ fn gpu_upscale(
         compilation_options: Default::default(),
         cache: None,
     });
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &bgl,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: params_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: src_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: dst_buf.as_entire_binding(),
-            },
-        ],
-    });
+    GpuPipelineCache {
+        bgl,
+        pipeline,
+        dims: (0, 0, 0, 0, 0),
+        src_f32: Vec::new(),
+        src_buf: None,
+        dst_buf: None,
+        params_buf: None,
+        read_buf: None,
+        bind_group: None,
+    }
+}
+
+#[cfg(feature = "gpu")]
+fn gpu_upscale(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    cache: &mut GpuPipelineCache,
+    frame: &RawFrame,
+    scale: u32,
+    level: f32,
+    scratch: &mut Vec<u8>,
+) -> Option<RawFrame> {
+    use wgpu::util::DeviceExt;
+    let w = frame.resolution.width as usize;
+    let h = frame.resolution.height as usize;
+    if w == 0 || h == 0 || frame.data.len() < w * h * 3 {
+        return None;
+    }
+    let scale_u = scale.max(1);
+    let scale = scale_u as usize;
+    let ow = w * scale;
+    let oh = h * scale;
+    let src_len = w * h * 3;
+    if cache.src_f32.len() != src_len {
+        cache.src_f32.resize(src_len, 0.0);
+    }
+    for (dst, &b) in cache.src_f32.iter_mut().zip(&frame.data[..src_len]) {
+        *dst = b as f32 / 255.0;
+    }
+
+    let dst_size = (ow * oh * 3 * 4) as u64;
+    let target_dims = (w, h, ow, oh, scale_u);
+    if cache.dims != target_dims || cache.bind_group.is_none() {
+        let src_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("src"),
+            contents: bytemuck::cast_slice(&cache.src_f32),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        });
+        let dst_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dst"),
+            size: dst_size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let params = [w as u32, h as u32, ow as u32, oh as u32, scale_u];
+        let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("params"),
+            contents: bytemuck::cast_slice(&params),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let read_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("read"),
+            size: dst_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &cache.bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: src_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: dst_buf.as_entire_binding(),
+                },
+            ],
+        });
+        cache.src_buf = Some(src_buf);
+        cache.dst_buf = Some(dst_buf);
+        cache.params_buf = Some(params_buf);
+        cache.read_buf = Some(read_buf);
+        cache.bind_group = Some(bind_group);
+        cache.dims = target_dims;
+    } else if let Some(src_buf) = cache.src_buf.as_ref() {
+        queue.write_buffer(src_buf, 0, bytemuck::cast_slice(&cache.src_f32));
+    }
+
+    let (Some(bind_group), Some(dst_buf), Some(read_buf)) = (
+        cache.bind_group.as_ref(),
+        cache.dst_buf.as_ref(),
+        cache.read_buf.as_ref(),
+    ) else {
+        return None;
+    };
+
     let mut encoder =
         device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     {
@@ -537,20 +629,13 @@ fn gpu_upscale(
             label: None,
             timestamp_writes: None,
         });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_pipeline(&cache.pipeline);
+        pass.set_bind_group(0, bind_group, &[]);
         pass.dispatch_workgroups((ow as u32).div_ceil(8), (oh as u32).div_ceil(8), 1);
     }
-    // readback
-    let read_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("read"),
-        size: dst_size,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    encoder.copy_buffer_to_buffer(&dst_buf, 0, &read_buf, 0, dst_size);
+    encoder.copy_buffer_to_buffer(dst_buf, 0, read_buf, 0, dst_size);
     queue.submit(Some(encoder.finish()));
-    // map
+
     let slice = read_buf.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |r| {
@@ -563,16 +648,19 @@ fn gpu_upscale(
     let data = slice.get_mapped_range();
     let floats: &[f32] = bytemuck::cast_slice(&data);
     let mut out_data = vec![0u8; ow * oh * 3];
-    for i in 0..(ow * oh * 3) {
-        out_data[i] = (floats[i].clamp(0.0, 1.0) * 255.0) as u8;
+    for (dst, &f) in out_data.iter_mut().zip(floats.iter()) {
+        *dst = (f.clamp(0.0, 1.0) * 255.0) as u8;
     }
     drop(data);
     read_buf.unmap();
 
-    // sharpen on CPU if level>0 (reuse original logic)
-    if level > 0.0 {
+    if level > 0.0 && ow >= 3 && oh >= 3 {
         let amount = level * 0.5;
-        let orig = out_data.clone();
+        if scratch.len() != out_data.len() {
+            scratch.resize(out_data.len(), 0);
+        }
+        scratch.copy_from_slice(&out_data);
+        let orig = &*scratch;
         for y in 1..(oh - 1) {
             for x in 1..(ow - 1) {
                 for c in 0..3usize {

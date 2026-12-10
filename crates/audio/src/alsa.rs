@@ -156,10 +156,14 @@ impl AudioDevice {
 /// True for monitor/loopback/void nodes that must not appear as microphones.
 pub fn is_monitor_device(id: &str, description: &str) -> bool {
     let text = format!("{} {}", id, description).to_lowercase();
+    let base_id = id.split(':').next().unwrap_or(id).to_ascii_lowercase();
     text.contains("monitor")
         || text.contains("loopback")
         || text.contains("dummy")
-        || id.eq_ignore_ascii_case("null")
+        || matches!(
+            base_id.as_str(),
+            "null" | "lavrate" | "samplerate" | "speexrate" | "upmix" | "vdownmix" | "oss" | "jack"
+        )
 }
 
 fn hint_string(lib: &AlsaLib, hint: *const c_void, id: &CStr) -> Option<String> {
@@ -244,38 +248,43 @@ pub fn available_audio_sinks() -> Vec<AudioDevice> {
         .collect()
 }
 
-/// Pick the capture device: the saved id when it is a real source, else the
-/// system default.
+/// Pick the capture device: the saved id when it is a real source, else
+/// `"default"` (PipeWire/PulseAudio ALSA plugin) so we never grab an EBUSY raw `hw:` node.
 pub fn resolve_audio_source(preferred: Option<&str>) -> AudioDevice {
+    let sources = available_audio_sources();
     if let Some(id) = preferred.filter(|id| !id.is_empty()) {
-        if let Some(d) = available_audio_sources().into_iter().find(|d| d.id == id) {
-            return d;
+        if let Some(d) = sources.iter().find(|d| d.id == id) {
+            return d.clone();
         }
         if id == "default" {
             return AudioDevice::system_default(true);
         }
     }
-    available_audio_sources()
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| AudioDevice::system_default(true))
+    for cand in ["default", "pipewire", "pulse"] {
+        if let Some(d) = sources.iter().find(|d| d.id == cand) {
+            return d.clone();
+        }
+    }
+    AudioDevice::system_default(true)
 }
 
-/// Pick the playback device: the saved id when present, else the first sink,
-/// else the system default.
+/// Pick the playback device: the saved id when present, else `"default"` / `"pipewire"` / `"pulse"`.
 pub fn resolve_audio_sink(preferred: Option<&str>) -> AudioDevice {
+    let sinks = available_audio_sinks();
     if let Some(id) = preferred.filter(|id| !id.is_empty()) {
-        if let Some(d) = available_audio_sinks().into_iter().find(|d| d.id == id) {
-            return d;
+        if let Some(d) = sinks.iter().find(|d| d.id == id) {
+            return d.clone();
         }
         if id == "default" {
             return AudioDevice::system_default(false);
         }
     }
-    available_audio_sinks()
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| AudioDevice::system_default(false))
+    for cand in ["default", "pipewire", "pulse"] {
+        if let Some(d) = sinks.iter().find(|d| d.id == cand) {
+            return d.clone();
+        }
+    }
+    AudioDevice::system_default(false)
 }
 
 /// An open ALSA PCM stream (capture or playback), non-blocking with a wait.
@@ -344,7 +353,10 @@ impl AlsaStream {
         if out.is_empty() {
             return Ok(0);
         }
-        let frames = (out.len() / self.channels).max(1);
+        let frames = out.len() / self.channels;
+        if frames == 0 {
+            return Ok(0);
+        }
         let mut empty_polls = 0;
         loop {
             let n = unsafe {
@@ -363,7 +375,17 @@ impl AlsaStream {
                 if empty_polls > 20 {
                     return Ok(0);
                 }
-                unsafe { (self.lib.snd_pcm_wait)(self.pcm, 100) };
+                let wrc = unsafe { (self.lib.snd_pcm_wait)(self.pcm, 100) };
+                if wrc < 0 {
+                    let rec = unsafe { (self.lib.snd_pcm_recover)(self.pcm, wrc, 1) };
+                    if rec < 0 {
+                        return Err(StudioError::Audio(format!(
+                            "ALSA wait on \"{}\" failed: {}",
+                            self.name,
+                            self.lib.error_text(rec)
+                        )));
+                    }
+                }
                 continue;
             }
             let rc = unsafe { (self.lib.snd_pcm_recover)(self.pcm, code, 1) };
@@ -406,7 +428,17 @@ impl AlsaStream {
                         self.name
                     )));
                 }
-                unsafe { (self.lib.snd_pcm_wait)(self.pcm, 20) };
+                let wrc = unsafe { (self.lib.snd_pcm_wait)(self.pcm, 20) };
+                if wrc < 0 {
+                    let rec = unsafe { (self.lib.snd_pcm_recover)(self.pcm, wrc, 1) };
+                    if rec < 0 {
+                        return Err(StudioError::Audio(format!(
+                            "ALSA sink wait on \"{}\" failed: {}",
+                            self.name,
+                            self.lib.error_text(rec)
+                        )));
+                    }
+                }
                 continue;
             }
             let rc = unsafe { (self.lib.snd_pcm_recover)(self.pcm, code, 1) };

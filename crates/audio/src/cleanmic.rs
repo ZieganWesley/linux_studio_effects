@@ -119,13 +119,26 @@ fn wait_for_sink(timeout: Duration) -> Result<bool, StudioError> {
 /// Used on app exit. The caller owns the id, so this is not called for a node
 /// that the app did not create.
 pub fn destroy_cleanmic_sink(module_id: &str) -> Result<(), StudioError> {
-    let id = module_id.trim();
-    if id.is_empty() {
+    let ids: Vec<&str> = module_id
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if ids.is_empty() {
         return Err(StudioError::Audio(
             "no CleanMic module id to unload".to_string(),
         ));
     }
-    unload_module(id)
+    let mut last_err = None;
+    for id in ids.into_iter().rev() {
+        if let Err(e) = unload_module(id) {
+            last_err = Some(e);
+        }
+    }
+    match last_err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// The module id this run created, handed out once so a second teardown cannot
@@ -149,13 +162,29 @@ impl CreatedModule {
 
 /// Make sure the CleanMic node exists. Returns the module id when this call
 /// loaded it, so the caller can report that it made a new node.
+fn create_cleanmic_virtual_source() -> Option<String> {
+    let master = format!("master={}.monitor", CLEANMIC_SINK_NAME);
+    let src_name = format!("source_name={}Source", CLEANMIC_SINK_NAME);
+    let props = format!(
+        "source_properties=device.description=\"Studio {}\"",
+        CLEANMIC_SINK_NAME
+    );
+    pactl_output(&["load-module", "module-remap-source", &master, &src_name, &props])
+        .ok()
+        .and_then(|out| parse_module_id(&out))
+}
+
 pub fn ensure_cleanmic_sink() -> Result<Option<String>, StudioError> {
     if sink_present()? {
         return Ok(None);
     }
     let module = create_cleanmic_sink()?;
     if wait_for_sink(WAIT_TIMEOUT)? {
-        return Ok(module);
+        let combined = match (module, create_cleanmic_virtual_source()) {
+            (Some(sink_id), Some(src_id)) => Some(format!("{sink_id},{src_id}")),
+            (sink_id, _) => sink_id,
+        };
+        return Ok(combined);
     }
     if let Some(id) = &module {
         // Do not leak a module that loaded but produced no usable sink.

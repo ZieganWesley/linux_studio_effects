@@ -133,8 +133,8 @@ pub fn de_slider(theme: &Theme, status: slider::Status) -> slider::Style {
 pub fn preview_overlay_button(theme: &Theme, status: button::Status) -> button::Style {
     let palette = theme.extended_palette();
     let alpha = match status {
-        button::Status::Hovered | button::Status::Pressed => 0.88,
-        _ => 0.56,
+        button::Status::Hovered | button::Status::Pressed => 0.90,
+        _ => 0.72,
     };
     let mut bg = palette.background.base.color;
     bg.a = alpha;

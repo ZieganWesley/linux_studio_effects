@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-use crate::models::{specs_for_class, HardwareClass};
+use std::collections::HashMap;
+use crate::models::{catalog_models, evaluate_model_suitability, specs_for_class, CatalogModelSpec, HardwareClass, ModelBenchmarkEntry, ModelCategory, ModelSuitability};
 
 /// Available hardware compute backend categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -8,13 +9,15 @@ pub enum ComputeBackend {
     Cpu,
     Gpu,
     Npu,
+    Tpu,
 }
 
 impl ComputeBackend {
-    pub const ALL: [ComputeBackend; 3] = [
+    pub const ALL: [ComputeBackend; 4] = [
         ComputeBackend::Cpu,
         ComputeBackend::Gpu,
         ComputeBackend::Npu,
+        ComputeBackend::Tpu,
     ];
 
     pub fn label(self) -> &'static str {
@@ -22,6 +25,7 @@ impl ComputeBackend {
             ComputeBackend::Cpu => "CPU",
             ComputeBackend::Gpu => "GPU",
             ComputeBackend::Npu => "NPU",
+            ComputeBackend::Tpu => "TPU",
         }
     }
 }
@@ -61,6 +65,7 @@ pub struct ModelStatusSummary {
     pub models: Vec<ModelInfo>,
     pub total_size_mb: u64,
     pub missing_size_mb: u64,
+    pub has_unused_files: bool,
 }
 
 impl ModelStatusSummary {
@@ -75,6 +80,7 @@ impl ModelStatusSummary {
             models,
             total_size_mb,
             missing_size_mb,
+            has_unused_files: false,
         }
     }
 
@@ -106,6 +112,7 @@ pub struct BackendPressure {
     pub cpu_percent: f32,
     pub gpu_percent: f32,
     pub npu_percent: f32,
+    pub tpu_percent: f32,
     /// Combined RAM + Swap usage percentage (0.0..=100.0).
     pub memory_swap_percent: f32,
     pub memory_mb: f32,
@@ -135,12 +142,21 @@ pub struct HardwareEndpoints {
     pub studio_cameras: Vec<String>,
     pub input_mics: Vec<String>,
     pub studio_mics: Vec<String>,
+    pub has_virtual_camera: bool,
+    pub has_dual_ir_camera: bool,
+    pub ir_camera_path: Option<String>,
+    pub anc_eligible: bool,
+    pub anc_ineligible_reason: Option<String>,
 }
 
 /// Trait implemented by any host application / media daemon integrating `studio-ui`.
 pub trait StudioBackend: Send + Sync {
     fn check_models(&self) -> ModelStatusSummary;
     fn download_missing_models(&mut self) -> Result<ModelStatusSummary, String>;
+    fn download_single_model(&mut self, id: &str) -> Result<bool, String> {
+        let _ = id;
+        Ok(true)
+    }
 
     fn probe_single_backend(&mut self, backend: ComputeBackend) -> BackendCapabilities;
     fn probe_backends(&mut self) -> Vec<BackendCapabilities> {
@@ -152,13 +168,15 @@ pub trait StudioBackend: Send + Sync {
 
     fn set_hardware_class(&mut self, _class: HardwareClass) {}
     fn set_window_open(&mut self, _open: bool) {}
-    fn set_preview_enabled(&mut self, _enabled: bool) {}
+    fn set_video_preview_enabled(&mut self, _enabled: bool) {}
+    fn set_audio_preview_enabled(&mut self, _enabled: bool) {}
     fn list_hardware_endpoints(&self) -> HardwareEndpoints {
         HardwareEndpoints {
             input_cameras: vec!["Auto-detect".to_string()],
             studio_cameras: vec!["Studio Camera (v4l2loopback)".to_string()],
             input_mics: vec!["System Default Mic".to_string()],
             studio_mics: vec!["Studio Mic (CleanMic)".to_string()],
+            ..Default::default()
         }
     }
     fn set_studio_hardware(
@@ -174,16 +192,60 @@ pub trait StudioBackend: Send + Sync {
     fn set_audio_device(&mut self, device: &BackendDevice);
     fn set_suspended(&mut self, suspended: bool);
 
+    fn probe_camera_native_p(&self) -> u16 {
+        720
+    }
+
+    fn enable_virtual_camera(&mut self) -> Result<String, String> {
+        Ok("Virtual camera ready".to_string())
+    }
+
+    fn benchmark_single_model(
+        &mut self,
+        spec: &CatalogModelSpec,
+        caps: &[BackendCapabilities],
+    ) -> ModelBenchmarkEntry {
+        let suit = evaluate_model_suitability(spec, caps, &[]);
+        let latency_ms = match spec.backend {
+            ComputeBackend::Cpu => 14.0,
+            ComputeBackend::Gpu => 5.5,
+            ComputeBackend::Npu => 3.8,
+            ComputeBackend::Tpu => 3.2,
+        };
+        ModelBenchmarkEntry {
+            model_id: spec.id.to_string(),
+            category: spec.category,
+            model_name: spec.name.to_string(),
+            backend: spec.backend,
+            latency_ms,
+            throughput_label: spec.target_perf.to_string(),
+            compatible: suit != ModelSuitability::Incompatible,
+            optimal: suit == ModelSuitability::Optimal,
+        }
+    }
+
+    fn apply_selected_models(&mut self, _selected: &HashMap<ModelCategory, String>) {}
+
+    fn remove_unused_models(
+        &mut self,
+        _selected: &HashMap<ModelCategory, String>,
+    ) -> Result<ModelStatusSummary, String> {
+        Ok(self.check_models())
+    }
+
     fn apply_webcam_settings(
         &mut self,
-        upscale_strength: f32,
-        resolution_p: u16,
+        upscale_level: crate::state::UpscaleLevel,
+        native_res_p: u16,
         background: crate::state::BackgroundEffect,
         eye_contact: crate::state::EyeContactMode,
         auto_framing: bool,
+        video_denoise: bool,
+        ir_fusion: bool,
     );
 
     fn apply_audio_denoise(&mut self, auto: bool, strength: f32);
+    fn apply_anc_settings(&mut self, _enabled: bool, _strength: f32) {}
     fn start_audio_record(&mut self);
     fn stop_audio_record(&mut self);
     fn play_recorded_audio(&mut self, apply_denoise: bool, strength: f32);
@@ -212,38 +274,15 @@ pub struct MockBackend {
 impl Default for MockBackend {
     fn default() -> Self {
         Self {
-            models: vec![
-                ModelInfo {
-                    id: "portrait-seg-v1".to_string(),
-                    feature_name: "Background Blur & Portrait Segmentation".to_string(),
-                    size_mb: 85,
-                    present: false,
-                },
-                ModelInfo {
-                    id: "eye-contact-v1".to_string(),
-                    feature_name: "Eye Contact & Auto Framing".to_string(),
-                    size_mb: 110,
-                    present: false,
-                },
-                ModelInfo {
-                    id: "upscale-sr-v1".to_string(),
-                    feature_name: "Webcam Super-Resolution Upscaler".to_string(),
-                    size_mb: 95,
-                    present: false,
-                },
-                ModelInfo {
-                    id: "mic-denoise-v1".to_string(),
-                    feature_name: "Mic Voice Focus & Denoise".to_string(),
-                    size_mb: 40,
-                    present: false,
-                },
-                ModelInfo {
-                    id: "live-captions-v1".to_string(),
-                    feature_name: "Auto Live Captions".to_string(),
-                    size_mb: 145,
-                    present: false,
-                },
-            ],
+            models: catalog_models()
+                .iter()
+                .map(|m| ModelInfo {
+                    id: m.id.to_string(),
+                    feature_name: format!("{}: {}", m.category.label(), m.name),
+                    size_mb: m.size_mb,
+                    present: m.file_name == "built-in",
+                })
+                .collect(),
             master_enabled: true,
             video_device: None,
             audio_device: None,
@@ -266,6 +305,13 @@ impl StudioBackend for MockBackend {
             m.present = true;
         }
         Ok(self.check_models())
+    }
+
+    fn download_single_model(&mut self, id: &str) -> Result<bool, String> {
+        if let Some(m) = self.models.iter_mut().find(|m| m.id == id) {
+            m.present = true;
+        }
+        Ok(true)
     }
 
     fn probe_single_backend(&mut self, backend: ComputeBackend) -> BackendCapabilities {
@@ -325,6 +371,22 @@ impl StudioBackend for MockBackend {
                 supports_mic_denoise: true,
                 score: 96,
             },
+            ComputeBackend::Tpu => BackendCapabilities {
+                backend: ComputeBackend::Tpu,
+                available: true,
+                devices: vec![BackendDevice {
+                    id: "tpu:0".to_string(),
+                    backend: ComputeBackend::Tpu,
+                    name: "Coral Edge TPU (Simulated)".to_string(),
+                }],
+                supported_resolutions_p: vec![240, 560, 720, 1080, 1440],
+                max_upscale_tier: 3,
+                supports_portrait_blur: true,
+                supports_eye_contact: true,
+                supports_auto_framing: true,
+                supports_mic_denoise: true,
+                score: 92,
+            },
         }
     }
 
@@ -358,11 +420,13 @@ impl StudioBackend for MockBackend {
 
     fn apply_webcam_settings(
         &mut self,
-        _upscale_strength: f32,
-        _resolution_p: u16,
+        _upscale_level: crate::state::UpscaleLevel,
+        _native_res_p: u16,
         _background: crate::state::BackgroundEffect,
         _eye_contact: crate::state::EyeContactMode,
         _auto_framing: bool,
+        _video_denoise: bool,
+        _ir_fusion: bool,
     ) {
     }
 
@@ -429,6 +493,7 @@ impl StudioBackend for MockBackend {
             cpu_percent: 14.0 + wave * 12.0,
             gpu_percent: 28.0 + wave * 18.0,
             npu_percent: 22.0 + wave * 15.0,
+            tpu_percent: 18.0 + wave * 12.0,
             memory_swap_percent: 38.0 + wave * 5.0,
             memory_mb: 34.5,
             video_delay_ms: 11.4 + wave * 2.5,

@@ -73,6 +73,10 @@ pub struct AudioDenoiseBackend {
     double_talk: bool,
     last_delay_estimate: usize,
     prev_sample: f32,
+    anc_hp_prev_x: f32,
+    anc_hp_prev_y: f32,
+    anc_lms_weights: [f32; 8],
+    anc_lms_history: [f32; 8],
     /// Availability of optional pieces.
     pub availability: AudioAvailability,
 }
@@ -95,6 +99,10 @@ impl AudioDenoiseBackend {
             double_talk: false,
             last_delay_estimate: 0,
             prev_sample: 0.0,
+            anc_hp_prev_x: 0.0,
+            anc_hp_prev_y: 0.0,
+            anc_lms_weights: [0.0; 8],
+            anc_lms_history: [0.0; 8],
             availability,
         }
     }
@@ -166,20 +174,62 @@ impl AudioDenoiseBackend {
         if !self.availability.rnnoise {
             return;
         }
-        let threshold = self.config.vad_threshold;
+        let threshold = self.config.vad_threshold * 0.05;
         let level = self.config.level.clamp(0.0, 1.0);
         for s in samples.iter_mut() {
             let raw = *s;
             let mag = raw.abs();
-            let denoised = if mag < threshold * 0.05 {
-                self.prev_sample *= 0.5;
-                0.0
-            } else {
-                let smoothed = self.prev_sample * 0.2 + raw * 0.8;
-                self.prev_sample = smoothed;
-                smoothed
-            };
+            // Smooth gain envelope avoids hard-gate clicks/zipper artifacts.
+            let target_gain = if mag < threshold { 0.0 } else { 1.0 };
+            let alpha = if target_gain > self.prev_sample { 0.35 } else { 0.08 };
+            self.prev_sample = self.prev_sample + alpha * (target_gain - self.prev_sample);
+            let denoised = raw * self.prev_sample;
             *s = raw * (1.0 - level) + denoised * level;
+        }
+    }
+
+    /// Software-based Active Noise Cancellation (ANC): high-pass rumble removal +
+    /// 8-tap adaptive NLMS anti-noise phase-inversion filter that runs on any backend.
+    pub fn active_noise_cancel(&mut self, samples: &mut [f32]) {
+        if !self.config.anc_enabled {
+            return;
+        }
+        let strength = self.config.anc_strength.clamp(0.0, 1.0);
+        if strength <= 0.001 {
+            return;
+        }
+        let hp_alpha = 0.988f32; // ~90 Hz high-pass at 48 kHz to strip fan/HVAC rumble
+        let mu = 0.015f32;
+        let eps = 1e-5f32;
+
+        for s in samples.iter_mut() {
+            let raw = *s;
+            // 1. High-pass filter to attenuate low-frequency hum/rumble
+            let hp = hp_alpha * (self.anc_hp_prev_y + raw - self.anc_hp_prev_x);
+            self.anc_hp_prev_x = raw;
+            self.anc_hp_prev_y = hp;
+
+            // 2. 8-tap NLMS adaptive predictor estimates correlated stationary noise
+            let mut pred = 0.0f32;
+            let mut norm = eps;
+            for (w, h) in self.anc_lms_weights.iter().zip(self.anc_lms_history.iter()) {
+                pred += w * h;
+                norm += h * h;
+            }
+            let err = hp - pred;
+            // Update weights conservatively when signal is stationary/low-amplitude
+            if hp.abs() < 0.35 {
+                let step = mu * err / norm;
+                for (w, h) in self.anc_lms_weights.iter_mut().zip(self.anc_lms_history.iter()) {
+                    *w = (*w + step * h).clamp(-1.0, 1.0);
+                }
+            }
+            for j in (1..self.anc_lms_history.len()).rev() {
+                self.anc_lms_history[j] = self.anc_lms_history[j - 1];
+            }
+            self.anc_lms_history[0] = hp;
+
+            *s = raw * (1.0 - strength) + err * strength;
         }
     }
 
@@ -213,7 +263,7 @@ impl AudioDenoiseBackend {
             if !self.double_talk {
                 let norm: f32 = self.aec_delay_line.iter().map(|d| d * d).sum::<f32>() + eps;
                 for (w, d) in self.aec_weights.iter_mut().zip(self.aec_delay_line.iter()) {
-                    *w += mu * e * d / norm;
+                    *w = (*w + mu * e * d / norm).clamp(-1.0, 1.0);
                 }
             }
             *s = e;
@@ -256,12 +306,17 @@ impl AudioBackend for AudioDenoiseBackend {
     }
 
     fn process_audio(&mut self, samples: &mut [f32]) -> Result<(), StudioError> {
-        if !self.enabled {
+        if !self.enabled && !self.config.anc_enabled {
             return Ok(());
         }
-        // If PipeWire unavailable, still apply software fallback denoise/AEC.
-        self.denoise(samples);
-        self.echo_cancel(samples);
+        if self.config.anc_enabled {
+            self.active_noise_cancel(samples);
+        }
+        if self.enabled {
+            // If PipeWire unavailable, still apply software fallback denoise/AEC.
+            self.denoise(samples);
+            self.echo_cancel(samples);
+        }
         if !samples.is_empty() {
             let sq: f32 = samples.iter().map(|s| s * s).sum();
             self.last_rms = (sq / samples.len() as f32).sqrt();
@@ -307,5 +362,10 @@ impl AudioDenoiseBackend {
 
     pub fn config_mut(&mut self) -> &mut AudioDenoiseConfig {
         &mut self.config
+    }
+
+    pub fn set_anc(&mut self, enabled: bool, strength: f32) {
+        self.config.anc_enabled = enabled;
+        self.config.anc_strength = strength.clamp(0.0, 1.0);
     }
 }

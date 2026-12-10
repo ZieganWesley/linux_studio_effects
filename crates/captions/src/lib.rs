@@ -153,13 +153,15 @@ impl CaptionsBackend {
             #[cfg(feature = "onnx")]
             {
                 if let Some(path) = &self.model_path {
-                    if let Ok(env) = ort::init().build() {
+                    if studio_core::probe_onnx_runtime_dylib() {
+                        if let Ok(env) = ort::init().build() {
                         if let Ok(mut b) = Session::builder(&env) {
                             if let Ok(sess) = b.commit_from_file(path) {
                                 self.ort_session = Some(sess);
                                 return Ok(self.backend_kind);
                             }
                         }
+                    }
                     }
                 }
             }

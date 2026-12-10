@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 use studio_ui::diagnostics::build_issue_report_zip;
-use studio_ui::state::{AppRoute, DenoiseMode, Message, StudioState, UpscaleMode};
+use studio_ui::state::{AppRoute, DenoiseMode, Message, StudioState, UpscaleLevel};
 use studio_ui::tray::render_tray_icon;
 use studio_ui::{
     specs_for_class, AppConfig, BackendPressure, ComputeBackend, HardwareClass, MockBackend,
@@ -207,11 +207,10 @@ fn denoise_zero_strength_still_allows_record_and_playback() {
 
 #[test]
 fn upscale_custom_slider_strength_mapping() {
-    assert_eq!(UpscaleMode::None.effective_strength(0.9), 0.0);
-    assert_eq!(UpscaleMode::Low.effective_strength(0.9), 0.25);
-    assert_eq!(UpscaleMode::Medium.effective_strength(0.9), 0.55);
-    assert_eq!(UpscaleMode::High.effective_strength(0.9), 0.85);
-    assert_eq!(UpscaleMode::Custom.effective_strength(0.42), 0.42);
+    assert_eq!(UpscaleLevel::Native.scale_factor(), 0);
+    assert_eq!(UpscaleLevel::Scale1x.target_p(720), 720);
+    assert_eq!(UpscaleLevel::Scale2x.target_p(720), 1080);
+    assert_eq!(UpscaleLevel::Scale4x.target_p(720), 1440);
 }
 
 #[test]
@@ -242,19 +241,36 @@ fn studio_hardware_routing_updates_settings_and_endpoints() {
 }
 
 #[test]
-fn live_preview_toggle_updates_state() {
+fn live_preview_starts_paused_toggles_independently_and_pauses_on_tab_switch() {
+    use studio_ui::state::MainTab;
+
     let mut cfg = AppConfig::default();
     cfg.benchmark_completed = true;
     let (mut state, _) = StudioState::new(cfg, None);
     let backend = Arc::new(Mutex::new(MockBackend::default()));
 
-    assert!(state.preview_enabled);
-    let _ = state.update(Message::ToggleLivePreview, backend.clone());
-    assert!(!state.preview_enabled);
-    assert!(state.preview_handle.is_none());
+    // Both previews default to paused
+    assert!(!state.video_preview_enabled);
+    assert!(!state.audio_preview_enabled);
 
-    let _ = state.update(Message::ToggleLivePreview, backend);
-    assert!(state.preview_enabled);
+    // Starting video preview does NOT start audio preview
+    let _ = state.update(Message::ToggleVideoPreview, backend.clone());
+    assert!(state.video_preview_enabled);
+    assert!(!state.audio_preview_enabled);
+
+    // Switching to Audio tab pauses video preview
+    let _ = state.update(Message::SelectMainTab(MainTab::Audio), backend.clone());
+    assert!(!state.video_preview_enabled);
+    assert!(!state.audio_preview_enabled);
+
+    // Starting audio preview does NOT start video preview
+    let _ = state.update(Message::ToggleAudioPreview, backend.clone());
+    assert!(state.audio_preview_enabled);
+    assert!(!state.video_preview_enabled);
+
+    // Switching to Settings tab pauses audio preview
+    let _ = state.update(Message::SelectMainTab(MainTab::Settings), backend);
+    assert!(!state.audio_preview_enabled);
 }
 
 #[test]
@@ -266,4 +282,163 @@ fn real_backend_resolution_baseline_never_goes_below_camera_output() {
     for &p in &cpu.supported_resolutions_p {
         assert!(p >= baseline, "resolution {p}p fell below baseline {baseline}p");
     }
+}
+
+#[test]
+fn software_anc_attenuates_low_frequency_hum_on_any_backend() {
+    use studio_audio::AudioDenoiseBackend;
+    use studio_core::{AudioBackend, AudioDenoiseConfig};
+
+    let mut cfg = AudioDenoiseConfig::default();
+    cfg.enabled = false;
+    cfg.anc_enabled = true;
+    cfg.anc_strength = 1.0;
+
+    let mut backend = AudioDenoiseBackend::new(cfg);
+    backend.init().unwrap();
+
+    let mut samples: Vec<f32> = (0..960)
+        .map(|i| 0.2 * (2.0 * std::f32::consts::PI * 60.0 * (i as f32) / 48_000.0).sin())
+        .collect();
+    let rms_before: f32 = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+    backend.process_audio(&mut samples).unwrap();
+    let rms_after: f32 = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+    assert!(rms_after < rms_before * 0.5, "ANC should attenuate 60 Hz hum");
+}
+
+#[test]
+fn anc_toggle_updates_audio_input_state() {
+    let mut cfg = AppConfig::default();
+    cfg.benchmark_completed = true;
+    let (mut state, _) = StudioState::new(cfg, None);
+    let backend = Arc::new(Mutex::new(MockBackend::default()));
+
+    assert!(!state.config.audio_input.anc_enabled);
+    let _ = state.update(Message::ToggleAnc(true), backend.clone());
+    assert!(state.config.audio_input.anc_enabled);
+    let _ = state.update(Message::SetAncStrength(0.85), backend);
+    assert!((state.config.audio_input.anc_strength - 0.85).abs() < 1e-5);
+}
+
+#[test]
+fn subtab_switch_pauses_active_preview_and_anc_marks_audio_active() {
+    use studio_ui::state::{AudioSubTab, VideoSubTab};
+
+    let mut cfg = AppConfig::default();
+    cfg.benchmark_completed = true;
+    cfg.audio_input.denoise_mode = DenoiseMode::Custom;
+    cfg.audio_input.custom_strength = 0.0;
+    let (mut state, _) = StudioState::new(cfg, None);
+    let backend = Arc::new(Mutex::new(MockBackend::default()));
+
+    assert!(!state.config.audio_input.is_active());
+    let _ = state.update(Message::ToggleAnc(true), backend.clone());
+    assert!(state.config.audio_input.is_active());
+
+    let _ = state.update(Message::ToggleVideoPreview, backend.clone());
+    assert!(state.video_preview_enabled);
+    let _ = state.update(Message::SelectVideoSubTab(VideoSubTab::Captions), backend.clone());
+    assert!(!state.video_preview_enabled);
+
+    let _ = state.update(Message::ToggleAudioPreview, backend.clone());
+    assert!(state.audio_preview_enabled);
+    let _ = state.update(Message::SelectAudioSubTab(AudioSubTab::Output), backend);
+    assert!(!state.audio_preview_enabled);
+}
+
+#[test]
+fn multi_gpu_device_selection_updates_video_and_audio_backends() {
+    use studio_ui::BackendDevice;
+
+    let mut cfg = AppConfig::default();
+    cfg.benchmark_completed = true;
+    let (mut state, _) = StudioState::new(cfg, None);
+    let backend = Arc::new(Mutex::new(MockBackend::default()));
+
+    let gpu2 = BackendDevice {
+        id: "gpu:1".to_string(),
+        backend: ComputeBackend::Gpu,
+        name: "Discrete GPU (card2)".to_string(),
+    };
+    let _ = state.update(Message::SelectVideoDevice(gpu2.clone()), backend.clone());
+    let _ = state.update(Message::SelectAudioDevice(gpu2.clone()), backend);
+
+    assert_eq!(state.settings.video_device.id, "gpu:1");
+    assert_eq!(state.settings.audio_device.id, "gpu:1");
+}
+
+#[test]
+fn real_backend_waveform_is_flat_when_audio_preview_paused() {
+    let mut backend = RealStudioBackend::new(HardwareClass::Laptop);
+    let samples = backend.poll_waveform();
+    assert_eq!(samples.len(), 48);
+    assert!(samples.iter().all(|s| s.raw_amplitude == 0.0 && s.denoised_amplitude == 0.0));
+}
+
+#[test]
+fn tpu_backend_probing_and_selection() {
+    assert!(ComputeBackend::ALL.contains(&ComputeBackend::Tpu));
+    assert_eq!(ComputeBackend::Tpu.label(), "TPU");
+
+    let mut mock = MockBackend::default();
+    let tpu_cap = mock.probe_single_backend(ComputeBackend::Tpu);
+    assert_eq!(tpu_cap.backend, ComputeBackend::Tpu);
+    assert!(tpu_cap.available);
+    assert!(tpu_cap.score > 0);
+    assert!(!tpu_cap.devices.is_empty());
+
+    let pressure = mock.poll_pressure();
+    assert!(pressure.tpu_percent >= 0.0 && pressure.tpu_percent <= 100.0);
+
+    let mut real = RealStudioBackend::new(HardwareClass::Laptop);
+    let real_tpu = real.probe_single_backend(ComputeBackend::Tpu);
+    assert_eq!(real_tpu.backend, ComputeBackend::Tpu);
+    assert!(!real_tpu.supported_resolutions_p.is_empty());
+}
+
+#[test]
+fn desktop_entry_and_dark_light_icon_installation() {
+    let tmp = std::env::temp_dir().join("studio_effects_icon_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    AppConfig::install_desktop_entry_and_icons_in(&tmp, "/usr/bin/studio-effects")
+        .expect("install desktop entry and icons");
+
+    let desktop = std::fs::read_to_string(tmp.join("applications/studio-effects-ui.desktop"))
+        .expect("read desktop file");
+    assert!(desktop.contains("Icon=studio-effects-ui"));
+    assert!(desktop.contains("StartupWMClass=studio-effects-ui"));
+    assert!(desktop.contains("Exec=/usr/bin/studio-effects"));
+
+    let scalable = std::fs::read_to_string(tmp.join("icons/hicolor/scalable/apps/studio-effects-ui.svg"))
+        .expect("read scalable svg");
+    let symbolic = std::fs::read_to_string(tmp.join("icons/hicolor/symbolic/apps/studio-effects-ui-symbolic.svg"))
+        .expect("read symbolic svg");
+    assert!(scalable.contains("currentColor"));
+    assert!(symbolic.contains("currentColor"));
+
+    let dark_rgba = studio_ui::tray::render_app_icon_rgba(64, true);
+    let light_rgba = studio_ui::tray::render_app_icon_rgba(64, false);
+    assert_eq!(dark_rgba.len(), 64 * 64 * 4);
+    assert_eq!(light_rgba.len(), 64 * 64 * 4);
+    assert_ne!(dark_rgba, light_rgba);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn hardware_privacy_state_tracks_camera_and_mic_without_toast() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        studio_ui::diagnostics::sync_hardware_privacy_indicator(true, false).await;
+        assert_eq!(studio_ui::diagnostics::current_hardware_privacy_state(), (true, false));
+
+        studio_ui::diagnostics::sync_hardware_privacy_indicator(true, true).await;
+        assert_eq!(studio_ui::diagnostics::current_hardware_privacy_state(), (true, true));
+
+        studio_ui::diagnostics::sync_hardware_privacy_indicator(false, false).await;
+        assert_eq!(studio_ui::diagnostics::current_hardware_privacy_state(), (false, false));
+    });
 }
